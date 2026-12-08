@@ -27,6 +27,8 @@ class PlaylistStates(StatesGroup):
 async def _send_track_list(call: CallbackQuery, title: str, track_dicts: list[dict], qh: str) -> None:
     keys = [cch.remember_track(t) for t in track_dicts]
     lines = [f"<b>{title}</b>", f"<i>{len(keys)} шт.</i>", ""]
+    if call.message and call.message.chat:
+        cch.last_results[call.message.chat.id] = (qh, keys, 0, "title")
     if not keys:
         lines.append("∅ Пока пусто. Найди музыку и добавь!")
         await call.message.edit_text("\n".join(lines), reply_markup=back_to_menu_kb())
@@ -124,7 +126,7 @@ async def playlist_create(message: Message, state: FSMContext):
 async def download_playlist(call: CallbackQuery, user_id: int, name: str) -> None:
     import asyncio
 
-    from plugie.handlers.track import send_audio_file
+    from aiogram.types import FSInputFile
 
     items = await db.playlist_tracks(user_id, name)
     if not items:
@@ -142,7 +144,15 @@ async def download_playlist(call: CallbackQuery, user_id: int, name: str) -> Non
             failed += 1
             continue
         done += 1
-        await send_audio_file(call.message.chat.id, track, path, bot=call.bot)
+        try:
+            await call.bot.send_audio(
+                call.message.chat.id,
+                FSInputFile(path),
+                title=track.title[:60],
+                performer=track.artist[:60],
+            )
+        except Exception:
+            await call.bot.send_audio(call.message.chat.id, FSInputFile(path), title=track.title[:60])
         await db.add_history(user_id, track.key, track.to_dict())
         if done % 3 == 0 or done == len(tracks):
             try:

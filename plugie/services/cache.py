@@ -33,7 +33,7 @@ class TTLCache:
 
 search_cache = TTLCache(ttl=900, maxsize=256)
 track_store: OrderedDict[str, dict] = OrderedDict()
-last_results: dict[int, tuple[str, list[str], int]] = {}
+last_results: dict[int, tuple[str, list[str], int, str]] = {}
 LAST_LIMIT = 2000
 
 

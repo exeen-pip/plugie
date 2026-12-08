@@ -108,16 +108,10 @@ async def send_random(message: Message) -> None:
 
 
 async def send_track_preview(message: Message, track: Track) -> None:
-    from plugie.formatting import track_card
-    from plugie.keyboards import track_kb
-    from plugie import db
+    from plugie.handlers.track import deliver_track
 
-    key = cch.remember_track(track)
-    cached = await db.get_lyrics(track.artist, track.title)
-    text = track_card(track, lyrics=cached, note="◆ Открой кнопки ниже: скачать, текст, обложка.")
-    await message.answer(
-        text, reply_markup=track_kb(track, fav=await db.is_favorite(message.from_user.id, key))
-    )
+    cch.remember_track(track)
+    await deliver_track(message.bot, message.chat.id, message.from_user.id, track)
 
 
 async def send_chart_menu(target: Message) -> None:
@@ -152,7 +146,7 @@ async def cb_chart(call: CallbackQuery):
         return
     keys = [cch.remember_track(t) for t in tracks]
     qh = cch.query_hash(f"chart:{gid}")
-    cch.last_results[call.message.chat.id] = (qh, keys, 0)
+    cch.last_results[call.message.chat.id] = (qh, keys, 0, "top")
     lines = [f"<b>▲ {html.escape(label)}</b>", "", "<i>Нажми на трек, чтобы открыть.</i>", ""]
     for i, key in enumerate(keys[: config.RESULTS_PER_PAGE], start=1):
         t = cch.get_track(key)

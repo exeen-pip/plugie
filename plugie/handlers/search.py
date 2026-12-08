@@ -1,3 +1,4 @@
+import asyncio
 import html
 import re
 
@@ -181,7 +182,7 @@ async def render_results(
     keys = [cch.remember_track(t) for t in tracks]
     qh = cch.query_hash(f"{mode}:{q.lower()}")
     if target.chat:
-        cch.last_results[target.chat.id] = (qh, keys, page)
+        cch.last_results[target.chat.id] = (qh, keys, page, mode)
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
@@ -196,19 +197,24 @@ async def render_results(
     for i, key in enumerate(keys[page * per:(page + 1) * per], start=page * per + 1):
         track = cch.get_track(key)
         if track:
-            lines.append(track_list_line(i, track))
+            lines.append(track_list_line(i, track, mode))
     lines.append("")
-    lines.append("<i>Нажми на трек, чтобы открыть карточку.</i>")
+    lines.append("<i>Нажми на трек — пришлю файл с обложкой и текстом.</i>")
     text = "\n".join(lines)
     kb = results_kb(qh, keys, page)
     try:
         await target.edit_text(text, reply_markup=kb)
     except Exception:
         await target.answer(text, reply_markup=kb)
+    if mode != "album":
+        from plugie.handlers.track import prefetch
+
+        asyncio.create_task(prefetch(tracks))
 
 
 async def handle_link(status: Message, url: str) -> None:
-    from plugie.handlers.track import send_audio_file
+    from aiogram.types import FSInputFile
+
     from plugie.services import downloader
 
     low = url.lower()
@@ -229,7 +235,12 @@ async def handle_link(status: Message, url: str) -> None:
         return
     await status.edit_text("⌁ Скачиваю аудио по ссылке…")
     path = await downloader.download_url(url)
-    await send_audio_file(status.chat.id, None, path, bot=status.bot)
+    try:
+        await status.bot.send_audio(
+            status.chat.id, FSInputFile(path), title=path.stem[:60], performer="Plugie"
+        )
+    except Exception:
+        await status.bot.send_audio(status.chat.id, FSInputFile(path), title=path.stem[:60])
     await status.delete()
 
 
@@ -242,18 +253,18 @@ async def paginate(call: CallbackQuery):
     if not saved or saved[0] != qh:
         await call.answer("⌁ Результаты устарели — найди заново", show_alert=True)
         return
-    _, keys, _saved_page = saved
+    _, keys, _saved_page, mode = saved
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)
     if page < 0 or page >= total_pages:
         await call.answer()
         return
-    cch.last_results[chat_id] = (qh, keys, page)
+    cch.last_results[chat_id] = (qh, keys, page, mode)
     lines = [f"<b>🔍 Результаты</b> · стр. {page + 1}/{total_pages}", ""]
     for i, key in enumerate(keys[page * per:(page + 1) * per], start=page * per + 1):
         track = cch.get_track(key)
         if track:
-            lines.append(track_list_line(i, track))
+            lines.append(track_list_line(i, track, mode))
     await call.message.edit_text(
         "\n".join(lines),
         reply_markup=results_kb(qh, keys, page),

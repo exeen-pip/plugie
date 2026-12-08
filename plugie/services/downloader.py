@@ -17,10 +17,9 @@ def has_ffmpeg() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
-def _search_source(track) -> str:
-    if track.page_url and track.source == "deezer":
-        pass
-    return f"ytsearch1:{track.artist} {track.title} audio".strip()
+def _search_queries(track) -> list[str]:
+    base = f"{track.artist} {track.title}".strip()
+    return [f"ytsearch1:{base} audio", f"ytsearch1:{base}"]
 
 
 async def download(track) -> Path:
@@ -31,38 +30,49 @@ async def download(track) -> Path:
         return existing
 
     out_base = config.AUDIO_DIR / track.key
-    cmd = _ytdlp_cmd()
+    base_cmd = _ytdlp_cmd()
     if has_ffmpeg():
-        cmd += [
+        base_cmd += [
             "-x", "--audio-format", "mp3", "--audio-quality", "0",
             "--embed-metadata", "--no-playlist", "--no-warnings",
         ]
     else:
-        cmd += ["-f", "bestaudio[ext=m4a]/bestaudio", "--no-playlist", "--no-warnings"]
-    cmd += [
-        "-o", f"{out_base}.%(ext)s",
-        "--print", "after_move:filepath",
-        _search_source(track),
-    ]
+        base_cmd += ["-f", "bestaudio[ext=m4a]/bestaudio", "--no-playlist", "--no-warnings"]
 
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError("yt-dlp не найден. Установи: pip install yt-dlp") from exc
+    last_err = "источник не ответил"
+    for source in _search_queries(track):
+        cmd = base_cmd + [
+            "-o", f"{out_base}.%(ext)s",
+            "--print", "after_move:filepath",
+            source,
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("yt-dlp не найден. Установи: pip install yt-dlp") from exc
 
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=config.AUDIO_DOWNLOAD_TIMEOUT)
-    except asyncio.TimeoutError as exc:
-        proc.kill()
-        raise RuntimeError("Загрузка заняла слишком много времени, попробуй ещё раз") from exc
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(), timeout=config.AUDIO_DOWNLOAD_TIMEOUT
+            )
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            raise RuntimeError("Загрузка заняла слишком много времени, попробуй ещё раз") from exc
 
-    if proc.returncode != 0:
-        tail = err.decode(errors="replace").strip().splitlines()[-3:]
-        raise RuntimeError("Не удалось скачать трек: " + " / ".join(tail))
+        lines = [ln.strip() for ln in out.decode(errors="replace").splitlines() if ln.strip()]
+        if proc.returncode == 0 and lines:
+            return Path(lines[-1])
+        tail = err.decode(errors="replace").strip().splitlines()[-2:]
+        last_err = " / ".join(tail) or last_err
+        for ext in (".part", ".ytdl"):
+            for leftover in config.AUDIO_DIR.glob(f"{track.key}*{ext}"):
+                leftover.unlink(missing_ok=True)
+
+    raise RuntimeError("Не удалось скачать трек: " + last_err)
 
     lines = [ln.strip() for ln in out.decode(errors="replace").splitlines() if ln.strip()]
     if not lines:

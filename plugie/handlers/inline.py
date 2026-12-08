@@ -3,13 +3,12 @@ from aiogram.types import (
     ChosenInlineResult,
     InlineQuery,
     InlineQueryResultArticle,
-    InlineQueryResultsButton,
     InputTextMessageContent,
 )
 
 from plugie import db
 from plugie.formatting import track_card
-from plugie.keyboards import track_kb
+from plugie.keyboards import package_kb as track_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import deezer, itunes, lyrics
@@ -53,37 +52,29 @@ async def inline_search(query: InlineQuery):
     mode, term = _parse_query(query.query)
     offset = int(query.offset or 0)
     if not term:
-        await query.answer(
-            [],
-            cache_time=5,
-            is_personal=True,
-            button=InlineQueryResultsButton(text="♪ Введи запрос. " + SYNTAX_HINT),
-        )
+        await query.answer([], cache_time=5, is_personal=True)
         return
     try:
         tracks = await _search(mode, term)
     except OfflineError:
-        await query.answer(
-            [],
-            cache_time=10,
-            is_personal=True,
-            button=InlineQueryResultsButton(text="⌁ Сеть недоступна — попробуй позже"),
-        )
+        await query.answer([], cache_time=10, is_personal=True)
         return
     if not tracks:
         await query.answer([], cache_time=30, is_personal=True)
         return
 
     results = []
-    for t in tracks[offset:offset + 20]:
+    from plugie.formatting import fmt_duration
+
+    for t in tracks[offset:offset + 30]:
         key = cch.remember_track(t)
         cached_lyrics = await db.get_lyrics(t.artist, t.title)
-        text = track_card(t, lyrics=cached_lyrics, note="⬇ Кнопка «Скачать трек» — полная версия файлом.")
+        text = track_card(t, lyrics=cached_lyrics, note="⬇ Кнопка «Получить трек» — полный файл + текст.")
         results.append(
             InlineQueryResultArticle(
                 id=f"tr:{key}",
                 title=t.label[:90],
-                description=" · ".join(x for x in (t.album, t.year, t.genre) if x)[:90],
+                description=fmt_duration(t.duration),
                 thumbnail_url=t.thumbnail_small() or None,
                 input_message_content=InputTextMessageContent(
                     message_text=text, parse_mode="HTML"
@@ -91,13 +82,12 @@ async def inline_search(query: InlineQuery):
                 reply_markup=track_kb(t),
             )
         )
-    next_offset = str(offset + 20) if len(tracks) > offset + 20 else ""
+    next_offset = str(offset + 30) if len(tracks) > offset + 30 else ""
     await query.answer(
         results,
-        cache_time=60,
+        cache_time=20,
         is_personal=True,
         next_offset=next_offset,
-        button=InlineQueryResultsButton(text="♪ " + SYNTAX_HINT),
     )
 
 
