@@ -1,0 +1,261 @@
+import html
+import re
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, Message
+
+from plugie import config
+from plugie.formatting import track_list_line
+from plugie.keyboards import back_to_menu_kb, results_kb
+from plugie.models import Track
+from plugie.services import cache as cch
+from plugie.services import deezer, itunes, lyrics
+from plugie.services.http import OfflineError
+
+router = Router(name="search")
+
+
+class SearchStates(StatesGroup):
+    waiting = State()
+
+
+MODES = {
+    "title": ("♪ По названию", "Напиши название песни — покажу список вариантов."),
+    "lyrics": ("✎ По тексту", "Пришли часть текста песни — найду совпадения."),
+    "artist": ("🎤 По автору", "Напиши имя исполнителя."),
+    "album": ("💿 По альбому", "Напиши название альбома."),
+    "genre": ("◈ По жанру", "Напиши жанр: rock, rap, jazz, поп, рок…"),
+    "year": ("⌛ По дате", "Напиши год или диапазон: <code>2019</code> или <code>2015-2020</code>. "
+                        "Можно добавить ключевое слово: <code>2019 рок</code>."),
+    "top": ("▲ По популярности", "Напиши запрос — отсортирую по популярности."),
+    "instrument": ("♪— По инструменту", "Напиши инструмент: гитара, пианино, скрипка, барабаны…"),
+    "link": ("🔗 По ссылке", "Пришли ссылку с YouTube, SoundCloud, VK, Bandcamp и других сервисов — "
+                             "скачаю аудио. Ссылки Spotify не содержат аудио, их треки ищи по названию."),
+}
+
+INSTRUMENT_HINTS = {
+    "гитара": "guitar", "guitar": "guitar",
+    "пианино": "piano", "фортепиано": "piano", "piano": "piano",
+    "скрипка": "violin", "violin": "violin",
+    "барабаны": "drums", "drums": "drums",
+    "саксофон": "saxophone", "saxophone": "saxophone",
+    "флейта": "flute", "flute": "flute",
+    "виолончель": "cello", "cello": "cello",
+    "синтезатор": "synthesizer", "synth": "synthesizer",
+}
+
+
+@router.callback_query(F.data.startswith("sm:"))
+async def choose_mode(call: CallbackQuery, state: FSMContext):
+    mode = call.data.split(":", 1)[1]
+    if mode not in MODES:
+        await call.answer()
+        return
+    label, prompt = MODES[mode]
+    await state.set_state(SearchStates.waiting)
+    await state.update_data(mode=mode)
+    text = f"<b>{label}</b>\n\n{prompt}"
+    if call.message and getattr(call.message, "message_id", 0):
+        await call.message.edit_text(text, reply_markup=back_to_menu_kb())
+    else:
+        await call.message.answer(text, reply_markup=back_to_menu_kb())
+    await call.answer()
+
+
+@router.message(SearchStates.waiting, F.text)
+async def search_by_state(message: Message, state: FSMContext):
+    data = await state.get_data()
+    mode = data.get("mode", "title")
+    await state.clear()
+    await run_mode(message, mode, message.text.strip())
+
+
+@router.message(F.text & ~F.text.startswith("/"))
+async def search_fallback(message: Message):
+    await run_mode(message, "title", message.text.strip())
+
+
+def _dedupe(tracks: list[Track], limit: int = 25) -> list[Track]:
+    seen: set[str] = set()
+    out: list[Track] = []
+    for t in tracks:
+        if not t.title or t.key in seen:
+            continue
+        seen.add(t.key)
+        out.append(t)
+    return out[:limit]
+
+
+def _parse_years(q: str) -> tuple[list[str], str]:
+    years = re.findall(r"(?:19|20)\d{2}", q)
+    words = re.sub(r"(?:19|20)\d{2}", " ", q)
+    keyword = re.sub(r"[^\w\sа-яёА-ЯЁ-]", " ", words).strip()
+    return years, keyword
+
+
+async def run_mode(message: Message, mode: str, q: str) -> None:
+    status = await message.answer("⌁ Ищу…")
+    try:
+        if mode == "link":
+            await handle_link(status, q)
+            return
+        tracks, note = await collect(mode, q)
+    except OfflineError:
+        await status.edit_text(
+            "⌁ <b>Нет доступа к сети.</b>\n\n"
+            "Поиск работает онлайн, но у Plugie всё ещё есть:\n"
+            "◆ ♥ Избранное и 🕘 История — из памяти бота\n"
+            "◆ Тексты песен, ранее открывавшиеся, — в кэше\n"
+            "◆ Скачанные треки — мгновенно, без ожидания\n\n"
+            "Попробуй снова, когда интернет вернётся.",
+            reply_markup=back_to_menu_kb(),
+        )
+        return
+    except RuntimeError as exc:
+        await status.edit_text(f"⚠ {exc}", reply_markup=back_to_menu_kb())
+        return
+
+    if not tracks:
+        await status.edit_text(
+            "∅ Ничего не нашлось.\nПопробуй изменить запрос или выбрать другой способ поиска.",
+            reply_markup=back_to_menu_kb(),
+        )
+        return
+    await render_results(status, mode, q, tracks, note=note)
+
+
+async def collect(mode: str, q: str) -> tuple[list[Track], str]:
+    note = ""
+    if mode == "title":
+        tracks = _dedupe(await itunes.search(q) + await deezer.search(q))
+    elif mode == "artist":
+        tracks = _dedupe(await itunes.search(q, attribute="artistTerm"))
+    elif mode == "album":
+        tracks = _dedupe(await itunes.search(q, entity="album"))
+        note = "Выбери альбом — откроется список треков и кнопка скачивания всего альбома."
+    elif mode == "genre":
+        tracks = _dedupe(await itunes.search(q, attribute="genreTerm"))
+    elif mode == "top":
+        tracks = _dedupe(await deezer.search(q, order="RANK_DESC"))
+        note = "▲ Отсортировано по популярности (▰ — чем больше закрашено, тем популярнее)."
+    elif mode == "instrument":
+        key = INSTRUMENT_HINTS.get(q.lower().strip(), q)
+        tracks = _dedupe(await itunes.search(key) + await deezer.search(f"{key} instrumental"))
+        note = "♪— Эвристический поиск по инструменту: проверь варианты в списке."
+    elif mode == "lyrics":
+        from plugie import db
+
+        found = await lyrics.search_lyrics(q)
+        tracks = []
+        for item in found:
+            t = Track(title=item.get("trackName") or "", artist=item.get("artistName") or "", source="lrclib")
+            if t.title:
+                tracks.append(t)
+                if item.get("plainLyrics"):
+                    await db.cache_lyrics(item.get("artistName") or "", item.get("trackName") or "", item["plainLyrics"])
+        note = "✎ Найдено по фрагменту текста. Открой трек — текст уже внутри сообщения."
+    elif mode == "year":
+        years, keyword = _parse_years(q)
+        if not years:
+            raise RuntimeError("Укажи хотя бы один год: 2019 или 2015-2020")
+        low, high = min(years), max(years)
+        base = _dedupe(await itunes.search(keyword or "music", limit=100))
+        tracks = [t for t in base if t.year and low <= t.year <= high]
+        note = f"⌛ Треки {low}–{high}." if low != high else f"⌛ Треки {low} года."
+    else:
+        tracks = _dedupe(await itunes.search(q))
+    return tracks, note
+
+
+async def render_results(
+    target: Message,
+    mode: str,
+    q: str,
+    tracks: list[Track],
+    page: int = 0,
+    note: str = "",
+) -> None:
+    label, _ = MODES.get(mode, ("♪", ""))
+    keys = [cch.remember_track(t) for t in tracks]
+    qh = cch.query_hash(f"{mode}:{q.lower()}")
+    if target.chat:
+        cch.last_results[target.chat.id] = (qh, keys, page)
+    per = config.RESULTS_PER_PAGE
+    total_pages = max(1, (len(keys) + per - 1) // per)
+    page = max(0, min(page, total_pages - 1))
+    lines = [
+        f"<b>🔍 {label}</b>",
+        f"<i>Запрос: «{html.escape(q)}» · найдено {len(tracks)}</i>",
+        "",
+    ]
+    if note:
+        lines.append(f"<i>{html.escape(note)}</i>")
+        lines.append("")
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=page * per + 1):
+        track = cch.get_track(key)
+        if track:
+            lines.append(track_list_line(i, track))
+    lines.append("")
+    lines.append("<i>Нажми на трек, чтобы открыть карточку.</i>")
+    text = "\n".join(lines)
+    kb = results_kb(qh, keys, page)
+    try:
+        await target.edit_text(text, reply_markup=kb)
+    except Exception:
+        await target.answer(text, reply_markup=kb)
+
+
+async def handle_link(status: Message, url: str) -> None:
+    from plugie.handlers.track import send_audio_file
+    from plugie.services import downloader
+
+    low = url.lower()
+    if "spotify.com" in low:
+        await status.edit_text(
+            "◈ Spotify не отдаёт аудиофайлы по ссылкам.\n\n"
+            "Скопируй название трека и найди его здесь через поиск — я скачаю "
+            "тот же трек из свободных источников.",
+            reply_markup=back_to_menu_kb(),
+        )
+        return
+    if not any(s in low for s in downloader.SUPPORTED_LINKS):
+        await status.edit_text(
+            "⚠ Не уверен, что смогу обработать эту ссылку.\n"
+            "Поддерживаются: YouTube, SoundCloud, VK (видео/клипы), Bandcamp, TikTok, Vimeo.",
+            reply_markup=back_to_menu_kb(),
+        )
+        return
+    await status.edit_text("⌁ Скачиваю аудио по ссылке…")
+    path = await downloader.download_url(url)
+    await send_audio_file(status.chat.id, None, path, bot=status.bot)
+    await status.delete()
+
+
+@router.callback_query(F.data.startswith("pg:"))
+async def paginate(call: CallbackQuery):
+    _, qh, page_raw = call.data.split(":")
+    page = int(page_raw)
+    chat_id = call.message.chat.id if call.message else call.from_user.id
+    saved = cch.last_results.get(chat_id)
+    if not saved or saved[0] != qh:
+        await call.answer("⌁ Результаты устарели — найди заново", show_alert=True)
+        return
+    _, keys, _saved_page = saved
+    per = config.RESULTS_PER_PAGE
+    total_pages = max(1, (len(keys) + per - 1) // per)
+    if page < 0 or page >= total_pages:
+        await call.answer()
+        return
+    cch.last_results[chat_id] = (qh, keys, page)
+    lines = [f"<b>🔍 Результаты</b> · стр. {page + 1}/{total_pages}", ""]
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=page * per + 1):
+        track = cch.get_track(key)
+        if track:
+            lines.append(track_list_line(i, track))
+    await call.message.edit_text(
+        "\n".join(lines),
+        reply_markup=results_kb(qh, keys, page),
+    )
+    await call.answer()
