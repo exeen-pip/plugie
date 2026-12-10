@@ -153,9 +153,9 @@ async def cb_chart(call: CallbackQuery):
         if t:
             lines.append(track_list_line(i, t))
     try:
-        await call.message.edit_text("\n".join(lines), reply_markup=results_kb(qh, keys, 0))
+        await call.message.edit_text("\n".join(lines), reply_markup=results_kb(qh, keys, 0, "top"))
     except Exception:
-        await call.message.answer("\n".join(lines), reply_markup=results_kb(qh, keys, 0))
+        await call.message.answer("\n".join(lines), reply_markup=results_kb(qh, keys, 0, "top"))
     await call.answer()
 
 

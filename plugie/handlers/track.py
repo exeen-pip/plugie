@@ -1,7 +1,7 @@
 import asyncio
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, FSInputFile, Message, URLInputFile
+from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from plugie import config
 from plugie import db
@@ -29,8 +29,15 @@ async def track_action(call: CallbackQuery):
 
     if action == "getall":
         await call.answer()
+        is_audio_msg = getattr(call.message, "audio", None) is not None
+        origin_id = call.message.message_id if (call.message and not is_audio_msg and not call.inline_message_id) else None
         status = await call.bot.send_message(chat_id, f"⌁ Готовлю: <b>{esc(track.label)}</b>")
-        asyncio.create_task(deliver_track(call.bot, chat_id, call.from_user.id, track, status))
+        asyncio.create_task(
+            deliver_track(
+                call.bot, chat_id, call.from_user.id, track, status,
+                origin_msg_id=origin_id, inline_msg_id=call.inline_message_id,
+            )
+        )
     elif action == "open":
         await call.answer()
         if not track.source_id and track.collection_id:
@@ -63,20 +70,11 @@ async def get_lyrics_cached(track: Track) -> str | None:
         return None
 
 
-async def deliver_track(bot, chat_id: int, user_id: int, track: Track, status: Message | None = None) -> None:
-    preview = track.preview
-    if preview:
-        try:
-            await bot.send_audio(
-                chat_id,
-                URLInputFile(preview),
-                title=track.title[:60] or "Превью",
-                performer=track.artist[:60] or "Plugie",
-                caption="⌁ Превью 30 сек · полный файл загружаю следом",
-            )
-        except Exception:
-            pass
-
+async def deliver_track(
+    bot, chat_id: int, user_id: int, track: Track,
+    status: Message | None = None,
+    origin_msg_id: int | None = None, inline_msg_id: str | None = None,
+) -> None:
     try:
         path = await downloader.download(track)
     except (RuntimeError, OfflineError) as exc:
@@ -121,7 +119,64 @@ async def deliver_track(bot, chat_id: int, user_id: int, track: Track, status: M
             await status.delete()
         except Exception:
             pass
+    if origin_msg_id:
+        try:
+            await bot.delete_message(chat_id, origin_msg_id)
+        except Exception:
+            pass
+    if inline_msg_id:
+        try:
+            await bot.edit_message_text(
+                f"✓ Отправлено: <b>{esc(track.label)}</b>",
+                inline_message_id=inline_msg_id,
+            )
+        except Exception:
+            pass
     await db.add_history(user_id, track.key, track.to_dict())
+
+
+async def batch_download_tracks(
+    bot, chat_id: int, user_id: int, tracks: list[Track],
+    label: str = "Плейлист", status: Message | None = None,
+) -> None:
+    if not tracks:
+        return
+    if status is None:
+        status = await bot.send_message(chat_id, f"⌁ {esc(label)} · {len(tracks)} треков — качаю…")
+    done = failed = 0
+    for track in tracks:
+        try:
+            path = await downloader.download(track)
+        except Exception:
+            failed += 1
+            continue
+        try:
+            await bot.send_audio(
+                chat_id, FSInputFile(path), title=track.title[:60] or None, performer=track.artist[:60] or None
+            )
+        except Exception:
+            try:
+                await bot.send_audio(chat_id, FSInputFile(path), title=track.title[:60] or None)
+            except Exception:
+                pass
+        done += 1
+        await db.add_history(user_id, track.key, track.to_dict())
+        filled = round(10 * done / len(tracks))
+        bar = "▰" * filled + "▱" * (10 - filled)
+        try:
+            await status.edit_text(
+                f"⌁ {esc(label)} · {bar} · {done}/{len(tracks)}"
+                + (f" · ошибок: {failed}" if failed else "")
+            )
+        except Exception:
+            pass
+        await asyncio.sleep(1.0)
+    try:
+        await status.edit_text(
+            f"✓ {esc(label)}: скачано {done}" + (f", ошибок {failed}" if failed else "")
+        )
+    except Exception:
+        pass
 
 
 def short_caption(track: Track, has_lyrics: bool) -> str:

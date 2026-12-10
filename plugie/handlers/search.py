@@ -8,7 +8,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from plugie import config
-from plugie.formatting import track_list_line
+from plugie.formatting import esc, track_list_line
 from plugie.keyboards import back_to_menu_kb, results_kb
 from plugie.models import Track
 from plugie.services import cache as cch
@@ -73,9 +73,17 @@ async def search_by_state(message: Message, state: FSMContext):
     await run_mode(message, mode, message.text.strip())
 
 
+URL_RE = re.compile(r"https?://\S+|www\.\S+")
+
+
 @router.message(F.text & ~F.text.startswith("/"))
 async def search_fallback(message: Message):
-    await run_mode(message, "title", message.text.strip())
+    text = message.text.strip()
+    match = URL_RE.search(text)
+    if match:
+        await handle_link(await message.answer("⌁ Смотрю ссылку…"), match.group(0))
+        return
+    await run_mode(message, "title", text)
 
 
 def _dedupe(tracks: list[Track], limit: int = 25) -> list[Track]:
@@ -194,14 +202,14 @@ async def render_results(
     if note:
         lines.append(f"<i>{html.escape(note)}</i>")
         lines.append("")
-    for i, key in enumerate(keys[page * per:(page + 1) * per], start=page * per + 1):
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
         track = cch.get_track(key)
         if track:
             lines.append(track_list_line(i, track, mode))
     lines.append("")
-    lines.append("<i>Нажми на трек — пришлю файл с обложкой и текстом.</i>")
+    lines.append("<i>Нажми номер под списком — пришлю файл с обложкой и текстом.</i>")
     text = "\n".join(lines)
-    kb = results_kb(qh, keys, page)
+    kb = results_kb(qh, keys, page, mode)
     try:
         await target.edit_text(text, reply_markup=kb)
     except Exception:
@@ -212,35 +220,73 @@ async def render_results(
         asyncio.create_task(prefetch(tracks))
 
 
+SERVICE_LABELS = {
+    "spotify": "Spotify",
+    "apple": "Apple Music",
+    "yandex": "Яндекс Музыка",
+    "generic": "Плейлист",
+}
+
+
 async def handle_link(status: Message, url: str) -> None:
+    import hashlib
+
     from aiogram.types import FSInputFile
 
-    from plugie.services import downloader
+    from plugie.handlers.track import batch_download_tracks
+    from plugie.services import downloader, links
 
-    low = url.lower()
-    if "spotify.com" in low:
-        await status.edit_text(
-            "◈ Spotify не отдаёт аудиофайлы по ссылкам.\n\n"
-            "Скопируй название трека и найди его здесь через поиск — я скачаю "
-            "тот же трек из свободных источников.",
-            reply_markup=back_to_menu_kb(),
-        )
-        return
-    if not any(s in low for s in downloader.SUPPORTED_LINKS):
-        await status.edit_text(
-            "⚠ Не уверен, что смогу обработать эту ссылку.\n"
-            "Поддерживаются: YouTube, SoundCloud, VK (видео/клипы), Bandcamp, TikTok, Vimeo.",
-            reply_markup=back_to_menu_kb(),
-        )
-        return
-    await status.edit_text("⌁ Скачиваю аудио по ссылке…")
-    path = await downloader.download_url(url)
+    chat_id = status.chat.id
+    user_id = status.from_user.id if status.from_user else 0
+
     try:
-        await status.bot.send_audio(
-            status.chat.id, FSInputFile(path), title=path.stem[:60], performer="Plugie"
-        )
+        meta_tracks, service = await links.extract_tracks(url)
     except Exception:
-        await status.bot.send_audio(status.chat.id, FSInputFile(path), title=path.stem[:60])
+        meta_tracks, service = [], "generic"
+    if meta_tracks:
+        await status.edit_text(f"◈ {SERVICE_LABELS.get(service, service)}: нашёл {len(meta_tracks)} треков — качаю…")
+        await batch_download_tracks(status.bot, chat_id, user_id, meta_tracks, label=SERVICE_LABELS.get(service, "Плейлист"), status=status)
+        return
+
+    hint = hashlib.sha1(url.encode()).hexdigest()[:12]
+    done_count = 0
+
+    async def on_file(count: int, path) -> None:
+        nonlocal done_count
+        done_count = count
+        try:
+            await status.bot.send_audio(
+                chat_id, FSInputFile(path), title=path.stem[:60], performer="Plugie"
+            )
+        except Exception:
+            pass
+        try:
+            await status.edit_text(f"⌁ Скачиваю по ссылке · скачано {count}")
+        except Exception:
+            pass
+
+    try:
+        paths = await downloader.download_url_many(url, hint, on_file=on_file)
+    except RuntimeError as exc:
+        await status.edit_text(
+            f"⚠ {esc(str(exc))}\n\n"
+            "<i>Spotify/Apple/Яндекс качаю по названию треков; аудио — с YouTube, SoundCloud, VK, Bandcamp, TikTok и подобных.</i>",
+        )
+        return
+    except Exception as exc:  # noqa: BLE001
+        await status.edit_text(f"⚠ Не удалось скачать: {esc(str(exc))[:200]}")
+        return
+
+    if not paths:
+        await status.edit_text("∅ По ссылке не нашлось аудио.")
+        return
+    if len(paths) == 1:
+        try:
+            await status.bot.send_audio(
+                chat_id, FSInputFile(paths[0]), title=paths[0].stem[:60], performer="Plugie"
+            )
+        except Exception:
+            await status.bot.send_audio(chat_id, FSInputFile(paths[0]), title=paths[0].stem[:60])
     await status.delete()
 
 
@@ -261,12 +307,12 @@ async def paginate(call: CallbackQuery):
         return
     cch.last_results[chat_id] = (qh, keys, page, mode)
     lines = [f"<b>🔍 Результаты</b> · стр. {page + 1}/{total_pages}", ""]
-    for i, key in enumerate(keys[page * per:(page + 1) * per], start=page * per + 1):
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
         track = cch.get_track(key)
         if track:
             lines.append(track_list_line(i, track, mode))
     await call.message.edit_text(
         "\n".join(lines),
-        reply_markup=results_kb(qh, keys, page),
+        reply_markup=results_kb(qh, keys, page, mode),
     )
     await call.answer()

@@ -4,9 +4,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from plugie import config
 from plugie.formatting import fmt_duration
 from plugie.models import Track
-from plugie.services import cache as cch
-
-
 def main_menu() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🔍 Поиск музыки", callback_data="menu:search")
@@ -52,19 +49,15 @@ def _row_label(track: Track) -> str:
     return f"♪ {title} — {artist}{dur}"
 
 
-def results_kb(qh: str, keys: list[str], page: int) -> InlineKeyboardMarkup:
+def results_kb(qh: str, keys: list[str], page: int, mode: str = "title") -> InlineKeyboardMarkup:
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
+    chunk = keys[page * per:(page + 1) * per]
     kb = InlineKeyboardBuilder()
-    for key in keys[page * per:(page + 1) * per]:
-        track = cch.get_track(key)
-        if not track:
-            continue
-        kb.button(
-            text=_row_label(track),
-            callback_data=f"tr:{key}:getall:{qh}:{page}",
-        )
+    action = "open" if mode == "album" else "getall"
+    for i, key in enumerate(chunk, start=1):
+        kb.button(text=str(i), callback_data=f"tr:{key}:{action}:{qh}:{page}")
     if total_pages > 1:
         kb.button(text="◀", callback_data=f"pg:{qh}:{page - 1}")
         kb.button(text=f"· {page + 1}/{total_pages} ·", callback_data="noop")
@@ -79,7 +72,7 @@ def results_kb(qh: str, keys: list[str], page: int) -> InlineKeyboardMarkup:
 def package_kb(track: Track, fav: bool = False, qh: str = "", page: int = 0) -> InlineKeyboardMarkup:
     key = track.key
     kb = InlineKeyboardBuilder()
-    kb.button(text="⬇ Получить трек", callback_data=f"tr:{key}:getall:{qh}:{page}")
+    kb.button(text="⬇ Скачать трек + текст", callback_data=f"tr:{key}:getall:{qh}:{page}")
     kb.button(text="♥ В избранное" if not fav else "♡ Убрать", callback_data=f"tr:{key}:fav:{qh}:{page}")
     kb.button(text="➕ В плейлист", callback_data=f"tr:{key}:topl:{qh}:{page}")
     if track.collection_id:
@@ -102,11 +95,8 @@ def album_tracks_kb(source: str, cid: str, keys: list[str], page: int = 0) -> In
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
     kb = InlineKeyboardBuilder()
-    for key in keys[page * per:(page + 1) * per]:
-        track = cch.get_track(key)
-        if not track:
-            continue
-        kb.button(text=_row_label(track), callback_data=f"tr:{key}:getall:alb{cid[:6]}:{page}")
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
+        kb.button(text=str(i), callback_data=f"tr:{key}:getall:alb{cid[:6]}:{page}")
     if total_pages > 1:
         kb.button(text="◀", callback_data=f"albpg:{source}:{cid}:{page - 1}")
         kb.button(text=f"· {page + 1}/{total_pages} ·", callback_data="noop")
@@ -142,11 +132,8 @@ def playlist_open_kb(name: str, keys: list[str], page: int = 0) -> InlineKeyboar
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
     kb = InlineKeyboardBuilder()
-    for key in keys[page * per:(page + 1) * per]:
-        track = cch.get_track(key)
-        if not track:
-            continue
-        kb.button(text=_row_label(track), callback_data=f"tr:{key}:getall:pl:{page}")
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
+        kb.button(text=str(i), callback_data=f"tr:{key}:getall:pl:{page}")
     kb.button(text="⬇ Скачать плейлист", callback_data=f"pl:dlall:{name[:32]}")
     kb.button(text="🗑 Удалить плейлист", callback_data=f"pl:del:{name[:32]}")
     kb.button(text="‹ Все плейлисты", callback_data="pl:list:0")

@@ -109,6 +109,51 @@ async def download_url(url: str, name_hint: str = "link") -> Path:
     return Path(lines[-1])
 
 
+async def download_url_many(url: str, name_hint: str, on_file=None) -> list[Path]:
+    dest = config.AUDIO_DIR / name_hint
+    dest.mkdir(parents=True, exist_ok=True)
+    cmd = _ytdlp_cmd()
+    if has_ffmpeg():
+        cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata"]
+    else:
+        cmd += ["-f", "bestaudio[ext=m4a]/bestaudio"]
+    cmd += [
+        "--yes-playlist", "--no-warnings", "--no-playlist-reverse",
+        "-o", str(dest / "%(playlist_index)03d - %(title)s.%(ext)s"),
+        "--print", "after_move:filepath",
+        url,
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("yt-dlp не найден. Установи: pip install yt-dlp") from exc
+
+    paths: list[Path] = []
+    while True:
+        line = await proc.stdout.readline()
+        if not line:
+            break
+        name = line.decode(errors="replace").strip()
+        if not name:
+            continue
+        candidate = Path(name)
+        if candidate.exists() and candidate.stat().st_size > 10_000:
+            paths.append(candidate)
+            if on_file:
+                try:
+                    await on_file(len(paths), candidate)
+                except Exception:
+                    pass
+    err = await proc.stderr.read()
+    await proc.wait()
+    if not paths and proc.returncode != 0:
+        tail = err.decode(errors="replace").strip().splitlines()[-3:]
+        raise RuntimeError("Ссылка не поддерживается или недоступна: " + " / ".join(tail))
+    return paths
+
+
 SUPPORTED_LINKS = (
     "youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com",
     "vk.com/video", "vk.com/clip", "vk.com/music", "dailymotion.com",
