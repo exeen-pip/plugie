@@ -1,13 +1,17 @@
+import asyncio
+
 from aiogram import F, Router
 from aiogram.types import (
     ChosenInlineResult,
     InlineQuery,
     InlineQueryResultArticle,
+    InlineQueryResultCachedAudio,
     InputTextMessageContent,
 )
 
 from plugie import db
-from plugie.formatting import track_card
+from plugie.i18n import t
+from plugie.formatting import fmt_duration, track_card
 from plugie.keyboards import package_kb as track_kb
 from plugie.models import Track
 from plugie.services import cache as cch
@@ -39,16 +43,17 @@ def _parse_query(q: str) -> tuple[str, str]:
 def _dedupe(tracks: list[Track], limit: int = 20) -> list[Track]:
     seen = set()
     out = []
-    for t in tracks:
-        if not t.title or t.key in seen:
+    for item in tracks:
+        if not item.title or item.key in seen:
             continue
-        seen.add(t.key)
-        out.append(t)
+        seen.add(item.key)
+        out.append(item)
     return out[:limit]
 
 
 @router.inline_query()
 async def inline_search(query: InlineQuery):
+    lang = await db.user_lang(query.from_user.id)
     mode, term = _parse_query(query.query)
     offset = int(query.offset or 0)
     if not term:
@@ -64,18 +69,29 @@ async def inline_search(query: InlineQuery):
         return
 
     results = []
-    from plugie.formatting import fmt_duration
 
-    for t in tracks[offset:offset + 30]:
-        key = cch.remember_track(t)
-        cached_lyrics = await db.get_lyrics(t.artist, t.title)
-        text = track_card(t, lyrics=cached_lyrics, note="⬇ Кнопка «Получить трек» — полный файл + текст.")
+    for trk in tracks[offset:offset + 30]:
+        key = cch.remember_track(trk)
+        # Если трек уже скачивали — отправляем сам аудиофайл, а не карточку
+        cached_file_id = await db.get_audio_file(trk.key)
+        if cached_file_id:
+            results.append(
+                InlineQueryResultCachedAudio(
+                    id=f"tr:{key}",
+                    audio_file_id=cached_file_id,
+                    caption=f"<b>{trk.title[:80]}</b> — {trk.artist[:80]}",
+                    parse_mode="HTML",
+                )
+            )
+            continue
+        cached_lyrics = await db.get_lyrics(trk.artist, trk.title)
+        text = track_card(trk, lyrics=cached_lyrics, note=t(lang, "inline_note"))
         results.append(
             InlineQueryResultArticle(
                 id=f"tr:{key}",
-                title=t.label[:90],
-                description=fmt_duration(t.duration),
-                thumbnail_url=t.thumbnail_small() or None,
+                title=trk.label[:90],
+                description=fmt_duration(trk.duration),
+                thumbnail_url=trk.thumbnail_small() or None,
                 input_message_content=InputTextMessageContent(
                     message_text=text, parse_mode="HTML"
                 ),
@@ -105,7 +121,8 @@ async def _search(mode: str, term: str) -> list[Track]:
         return _dedupe(
             [Track(title=i.get("trackName") or "", artist=i.get("artistName") or "") for i in found]
         )
-    return _dedupe(await itunes.search(term) + await deezer.search(term))
+    it, dz = await asyncio.gather(itunes.search(term), deezer.search(term))
+    return _dedupe(it + dz)
 
 
 @router.chosen_inline_result(F.result_id.startswith("tr:"))

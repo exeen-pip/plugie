@@ -2,97 +2,96 @@ from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from plugie import config
-from plugie.formatting import fmt_duration
+from plugie.i18n import t
 from plugie.models import Track
-from plugie.services import cache as cch
 
 
-def main_menu() -> InlineKeyboardMarkup:
+def main_menu(lang: str = "ru") -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="🔍 Поиск музыки", callback_data="menu:search")
-    kb.button(text="♥ Избранное", callback_data="lib:fav:0")
-    kb.button(text="🕘 История", callback_data="lib:hist:0")
-    kb.button(text="🎲 Случайный трек", callback_data="misc:random")
-    kb.button(text="✦ Ещё функции", callback_data="menu:misc")
-    kb.adjust(1, 2, 2)
+    kb.button(text=t(lang, "btn_search"), callback_data="menu:search")
+    kb.button(text=t(lang, "btn_fav"), callback_data="lib:fav:0")
+    kb.button(text=t(lang, "btn_hist"), callback_data="lib:hist:0")
+    kb.button(text=t(lang, "btn_random"), callback_data="misc:random")
+    kb.button(text=t(lang, "btn_more"), callback_data="menu:misc")
+    kb.adjust(2, 2, 1)
     return kb.as_markup()
 
 
-def search_menu() -> InlineKeyboardMarkup:
+def search_menu(lang: str = "ru") -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="♪ По названию", callback_data="sm:title")
-    kb.button(text="✎ По тексту песни", callback_data="sm:lyrics")
-    kb.button(text="🎤 По автору", callback_data="sm:artist")
-    kb.button(text="💿 По альбому", callback_data="sm:album")
-    kb.button(text="◈ По жанру", callback_data="sm:genre")
-    kb.button(text="⌛ По дате (году)", callback_data="sm:year")
-    kb.button(text="▲ По популярности", callback_data="sm:top")
-    kb.button(text="♪— По инструменту", callback_data="sm:instrument")
-    kb.button(text="🔗 Скачать по ссылке", callback_data="sm:link")
-    kb.button(text="‹ В главное меню", callback_data="menu:main")
+    kb.button(text=t(lang, "btn_m_title"), callback_data="sm:title")
+    kb.button(text=t(lang, "btn_m_lyrics"), callback_data="sm:lyrics")
+    kb.button(text=t(lang, "btn_m_artist"), callback_data="sm:artist")
+    kb.button(text=t(lang, "btn_m_album"), callback_data="sm:album")
+    kb.button(text=t(lang, "btn_m_genre"), callback_data="sm:genre")
+    kb.button(text=t(lang, "btn_m_year"), callback_data="sm:year")
+    kb.button(text=t(lang, "btn_m_top"), callback_data="sm:top")
+    kb.button(text=t(lang, "btn_m_instrument"), callback_data="sm:instrument")
+    kb.button(text=t(lang, "btn_m_link"), callback_data="sm:link")
+    kb.button(text=t(lang, "btn_back"), callback_data="menu:main")
     kb.adjust(1, 1, 2, 2, 2, 1, 1)
     return kb.as_markup()
 
 
-def misc_menu() -> InlineKeyboardMarkup:
+def misc_menu(lang: str = "ru") -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="▤ Мои плейлисты", callback_data="pl:list:0")
-    kb.button(text="▲ Чарты по жанрам", callback_data="misc:charts")
-    kb.button(text="🆓 Как держать бота бесплатным", callback_data="misc:free")
-    kb.button(text="ⓘ О боте и фишках", callback_data="misc:about")
-    kb.button(text="‹ В главное меню", callback_data="menu:main")
-    kb.adjust(1, 1, 1, 1, 1)
+    kb.button(text=t(lang, "btn_playlists"), callback_data="pl:list:0")
+    kb.button(text=t(lang, "btn_charts"), callback_data="misc:charts")
+    kb.button(text=t(lang, "btn_free"), callback_data="misc:free")
+    kb.button(text=t(lang, "btn_about"), callback_data="misc:about")
+    kb.button(text=t(lang, "btn_settings"), callback_data="menu:settings")
+    kb.button(text=t(lang, "btn_back"), callback_data="menu:main")
+    kb.adjust(1, 2, 2, 1)
     return kb.as_markup()
 
 
-def _row_label(track: Track) -> str:
-    title = track.title if len(track.title) <= 26 else track.title[:25] + "…"
-    artist = track.artist if len(track.artist) <= 22 else track.artist[:21] + "…"
-    dur = f" · {fmt_duration(track.duration)}" if track.duration else ""
-    return f"♪ {title} — {artist}{dur}"
+def settings_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    lang_label = "English" if lang == "en" else "Русский"
+    kb = InlineKeyboardBuilder()
+    kb.button(text=t(lang, "set_how"), callback_data="set:how")
+    kb.button(text=t(lang, "set_features"), callback_data="misc:about")
+    kb.button(text=t(lang, "set_author"), callback_data="set:author")
+    kb.button(text=t(lang, "set_lang", lang=lang_label), callback_data=f"set:lang:{'en' if lang == 'ru' else 'ru'}")
+    kb.button(text=t(lang, "set_back"), callback_data="menu:main")
+    kb.adjust(2, 1, 1, 1)
+    return kb.as_markup()
 
 
-def results_kb(qh: str, keys: list[str], page: int) -> InlineKeyboardMarkup:
+def results_kb(qh: str, keys: list[str], page: int, mode: str = "title", lang: str = "ru") -> InlineKeyboardMarkup:
+    """Минимально: цифры в один ряд, пагинация (если надо) и одна кнопка меню."""
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
+    chunk = keys[page * per:(page + 1) * per]
     kb = InlineKeyboardBuilder()
-    for key in keys[page * per:(page + 1) * per]:
-        track = cch.get_track(key)
-        if not track:
-            continue
-        kb.button(
-            text=_row_label(track),
-            callback_data=f"tr:{key}:getall:{qh}:{page}",
-        )
+    action = "open" if mode == "album" else "getall"
+    for i, key in enumerate(chunk, start=1):
+        kb.button(text=str(i), callback_data=f"tr:{key}:{action}:{qh}:{page}")
+    sizes = [len(chunk)]
     if total_pages > 1:
         kb.button(text="◀", callback_data=f"pg:{qh}:{page - 1}")
-        kb.button(text=f"· {page + 1}/{total_pages} ·", callback_data="noop")
+        kb.button(text=f"{page + 1}/{total_pages}", callback_data="noop")
         kb.button(text="▶", callback_data=f"pg:{qh}:{page + 1}")
-    kb.button(text="🔍 Новый поиск", callback_data="menu:search")
-    kb.button(text="‹ Меню", callback_data="menu:main")
-    sizes = [1] + ([3] if total_pages > 1 else []) + [2]
+        sizes.append(3)
+    kb.button(text="☰", callback_data="menu:main")
+    sizes.append(1)
     kb.adjust(*sizes)
     return kb.as_markup()
 
 
 def package_kb(track: Track, fav: bool = False, qh: str = "", page: int = 0) -> InlineKeyboardMarkup:
+    """Кнопки только для inline-карточек: у скачанных песен кнопок нет."""
     key = track.key
     kb = InlineKeyboardBuilder()
-    kb.button(text="⬇ Получить трек", callback_data=f"tr:{key}:getall:{qh}:{page}")
-    kb.button(text="♥ В избранное" if not fav else "♡ Убрать", callback_data=f"tr:{key}:fav:{qh}:{page}")
-    kb.button(text="➕ В плейлист", callback_data=f"tr:{key}:topl:{qh}:{page}")
+    kb.button(text="⬇ Скачать", callback_data=f"tr:{key}:getall:{qh}:{page}")
+    kb.button(text="♥" if not fav else "♡", callback_data=f"tr:{key}:fav:{qh}:{page}")
     if track.collection_id:
-        kb.button(text="💿 Весь альбом", callback_data=f"alb:{track.source}:{track.collection_id}:list")
-    kb.button(text="↗ Поделиться", switch_inline_query=track.label)
-    if qh:
-        kb.button(text="‹ К результатам", callback_data=f"pg:{qh}:{page}")
-    sizes = [1, 2]
+        kb.button(text="💿", callback_data=f"alb:{track.source}:{track.collection_id}:list")
+    kb.button(text="↗", switch_inline_query=track.label)
+    sizes = [2]
     if track.collection_id:
         sizes.append(1)
     sizes.append(1)
-    if qh:
-        sizes.append(1)
     kb.adjust(*sizes)
     return kb.as_markup()
 
@@ -102,11 +101,8 @@ def album_tracks_kb(source: str, cid: str, keys: list[str], page: int = 0) -> In
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
     kb = InlineKeyboardBuilder()
-    for key in keys[page * per:(page + 1) * per]:
-        track = cch.get_track(key)
-        if not track:
-            continue
-        kb.button(text=_row_label(track), callback_data=f"tr:{key}:getall:alb{cid[:6]}:{page}")
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
+        kb.button(text=str(i), callback_data=f"tr:{key}:getall:alb{cid[:6]}:{page}")
     if total_pages > 1:
         kb.button(text="◀", callback_data=f"albpg:{source}:{cid}:{page - 1}")
         kb.button(text=f"· {page + 1}/{total_pages} ·", callback_data="noop")
@@ -117,7 +113,7 @@ def album_tracks_kb(source: str, cid: str, keys: list[str], page: int = 0) -> In
     return kb.as_markup()
 
 
-def playlists_kb(names: list[str], page: int = 0) -> InlineKeyboardMarkup:
+def playlists_kb(names: list[str]) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for name in names:
         kb.button(text=f"▤ {name}", callback_data=f"pl:open:{name[:32]}")
@@ -142,11 +138,8 @@ def playlist_open_kb(name: str, keys: list[str], page: int = 0) -> InlineKeyboar
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
     kb = InlineKeyboardBuilder()
-    for key in keys[page * per:(page + 1) * per]:
-        track = cch.get_track(key)
-        if not track:
-            continue
-        kb.button(text=_row_label(track), callback_data=f"tr:{key}:getall:pl:{page}")
+    for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
+        kb.button(text=str(i), callback_data=f"tr:{key}:getall:pl:{page}")
     kb.button(text="⬇ Скачать плейлист", callback_data=f"pl:dlall:{name[:32]}")
     kb.button(text="🗑 Удалить плейлист", callback_data=f"pl:del:{name[:32]}")
     kb.button(text="‹ Все плейлисты", callback_data="pl:list:0")

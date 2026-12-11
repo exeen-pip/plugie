@@ -5,6 +5,7 @@ import sys
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.types import BotCommand
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -71,6 +72,18 @@ async def main() -> None:
     try:
         await bot.delete_webhook(drop_pending_updates=True)
         me = await bot.get_me()
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Главное меню"),
+                BotCommand(command="random", description="Случайный трек"),
+                BotCommand(command="chart", description="Чарты и топы"),
+                BotCommand(command="playlists", description="Мои плейлисты"),
+                BotCommand(command="commands", description="Фразы вместо кнопок"),
+                BotCommand(command="settings", description="Настройки · версия · язык"),
+                BotCommand(command="free", description="Бесплатный хостинг"),
+                BotCommand(command="help", description="Как пользоваться"),
+            ]
+        )
         logger.info("Plugie запущен как @%s", me.username)
         await dp.start_polling(bot)
     finally:

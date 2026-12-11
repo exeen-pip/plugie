@@ -1,12 +1,13 @@
 import asyncio
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, FSInputFile, Message, URLInputFile
+from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from plugie import config
 from plugie import db
-from plugie.formatting import esc, fmt_duration
-from plugie.keyboards import album_tracks_kb, package_kb, playlist_pick_kb
+from plugie.formatting import esc
+from plugie.i18n import t
+from plugie.keyboards import album_tracks_kb, playlist_pick_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import downloader, itunes, lyrics
@@ -29,8 +30,18 @@ async def track_action(call: CallbackQuery):
 
     if action == "getall":
         await call.answer()
-        status = await call.bot.send_message(chat_id, f"⌁ Готовлю: <b>{esc(track.label)}</b>")
-        asyncio.create_task(deliver_track(call.bot, chat_id, call.from_user.id, track, status))
+        is_audio_msg = getattr(call.message, "audio", None) is not None
+        origin_id = call.message.message_id if (call.message and not is_audio_msg and not call.inline_message_id) else None
+        lang = await db.user_lang(call.from_user.id)
+        status = await call.bot.send_message(
+            chat_id, t(lang, "preparing", label=f"<b>{esc(track.label)}</b>")
+        )
+        asyncio.create_task(
+            deliver_track(
+                call.bot, chat_id, call.from_user.id, track, status,
+                origin_msg_id=origin_id, inline_msg_id=call.inline_message_id,
+            )
+        )
     elif action == "open":
         await call.answer()
         if not track.source_id and track.collection_id:
@@ -47,7 +58,10 @@ async def track_action(call: CallbackQuery):
 
 
 async def deliver_now(call: CallbackQuery, chat_id: int, track: Track) -> None:
-    status = await call.bot.send_message(chat_id, f"⌁ Готовлю: <b>{esc(track.label)}</b>")
+    lang = await db.user_lang(call.from_user.id)
+    status = await call.bot.send_message(
+        chat_id, t(lang, "preparing", label=f"<b>{esc(track.label)}</b>")
+    )
     asyncio.create_task(deliver_track(call.bot, chat_id, call.from_user.id, track, status))
 
 
@@ -63,23 +77,23 @@ async def get_lyrics_cached(track: Track) -> str | None:
         return None
 
 
-async def deliver_track(bot, chat_id: int, user_id: int, track: Track, status: Message | None = None) -> None:
-    preview = track.preview
-    if preview:
-        try:
-            await bot.send_audio(
-                chat_id,
-                URLInputFile(preview),
-                title=track.title[:60] or "Превью",
-                performer=track.artist[:60] or "Plugie",
-                caption="⌁ Превью 30 сек · полный файл загружаю следом",
-            )
-        except Exception:
-            pass
+async def deliver_track(
+    bot, chat_id: int, user_id: int, track: Track,
+    status: Message | None = None,
+    origin_msg_id: int | None = None, inline_msg_id: str | None = None,
+) -> None:
+    # Параллельно: качаем файл + обложку + текст — всё одновременно, не по очереди
+    dl_task = asyncio.create_task(downloader.download(track))
+    cover_task = (
+        asyncio.create_task(fetch_cover(http_session(), track.thumbnail_small()))
+        if track.artwork else None
+    )
+    lyrics_task = asyncio.create_task(get_lyrics_cached(track))
 
     try:
-        path = await downloader.download(track)
+        path = await dl_task
     except (RuntimeError, OfflineError) as exc:
+        lyrics_task.cancel()
         text = f"⚠ {esc(str(exc))}"
         if status:
             try:
@@ -91,59 +105,135 @@ async def deliver_track(bot, chat_id: int, user_id: int, track: Track, status: M
         return
 
     cover = None
-    if track.artwork:
-        cover = await fetch_cover(http_session(), track.thumbnail_small())
-    lyrics_text = await get_lyrics_cached(track)
+    if cover_task:
+        try:
+            cover = await cover_task
+        except Exception:
+            cover = None
 
-    caption = short_caption(track, lyrics_text is not None)
-    fav = await db.is_favorite(user_id, track.key)
-    await bot.send_audio(
+    header = short_caption(track)
+    sent = await bot.send_audio(
         chat_id,
         FSInputFile(path),
         title=track.title[:60] or path.stem[:60],
         performer=track.artist[:60] or "Plugie",
-        caption=caption,
+        caption=header,
         thumbnail=FSInputFile(cover) if cover else None,
-        reply_markup=package_kb(track, fav=fav),
     )
+    try:
+        file_id = sent.audio.file_id
+        if file_id:
+            await db.save_audio_file(track.key, file_id)
+    except Exception:
+        pass
+    cch.last_track[chat_id] = (track.key, track.to_dict())
+
+    # Текст дотягиваем в то же сообщение (файл уже уехал — не ждём его)
+    lyrics_text = None
+    try:
+        lyrics_text = await lyrics_task
+    except Exception:
+        lyrics_text = None
 
     if lyrics_text:
         cut = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
-        await bot.send_message(
-            chat_id,
-            f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
-            f"<blockquote expandable>{esc(cut)}</blockquote>\n"
-            "<i>Текст сохранён в кэше — доступен и без интернета.</i>",
-        )
+        if len(header) + len(cut) + 60 <= 1024:
+            short_cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
+            try:
+                await bot.edit_message_caption(
+                    chat_id=chat_id,
+                    message_id=sent.message_id,
+                    caption=header + f"\n<blockquote expandable>{esc(short_cut)}</blockquote>",
+                )
+            except Exception:
+                await bot.send_message(
+                    chat_id,
+                    f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                    f"<blockquote expandable>{esc(cut)}</blockquote>",
+                )
 
     if status:
         try:
             await status.delete()
         except Exception:
             pass
+    if origin_msg_id:
+        try:
+            await bot.delete_message(chat_id, origin_msg_id)
+        except Exception:
+            pass
+    if inline_msg_id:
+        try:
+            lang = await db.user_lang(user_id)
+            await bot.edit_message_text(
+                t(lang, "sent_ok", label=esc(track.label)),
+                inline_message_id=inline_msg_id,
+            )
+        except Exception:
+            pass
     await db.add_history(user_id, track.key, track.to_dict())
 
 
-def short_caption(track: Track, has_lyrics: bool) -> str:
+async def batch_download_tracks(
+    bot, chat_id: int, user_id: int, tracks: list[Track],
+    label: str = "Плейлист", status: Message | None = None,
+) -> None:
+    if not tracks:
+        return
+    if status is None:
+        status = await bot.send_message(chat_id, f"⌁ {esc(label)} · {len(tracks)} треков — качаю…")
+    done = failed = 0
+    for track in tracks:
+        try:
+            path = await downloader.download(track)
+        except Exception:
+            failed += 1
+            continue
+        try:
+            await bot.send_audio(
+                chat_id, FSInputFile(path), title=track.title[:60] or None, performer=track.artist[:60] or None
+            )
+        except Exception:
+            try:
+                await bot.send_audio(chat_id, FSInputFile(path), title=track.title[:60] or None)
+            except Exception:
+                pass
+        done += 1
+        await db.add_history(user_id, track.key, track.to_dict())
+        filled = round(10 * done / len(tracks))
+        bar = "▰" * filled + "▱" * (10 - filled)
+        try:
+            await status.edit_text(
+                f"⌁ {esc(label)} · {bar} · {done}/{len(tracks)}"
+                + (f" · ошибок: {failed}" if failed else "")
+            )
+        except Exception:
+            pass
+        await asyncio.sleep(1.0)
+    try:
+        await status.edit_text(
+            f"✓ {esc(label)}: скачано {done}" + (f", ошибок {failed}" if failed else "")
+        )
+    except Exception:
+        pass
+
+
+def short_caption(track: Track) -> str:
     lines = [f"<b>♪ {esc(track.title)}</b>", f"<b>◆</b> {esc(track.artist)}"]
     if track.album:
         lines.append(f"◈ {esc(track.album)}" + (f" · {track.year}" if track.year else ""))
-    if track.duration:
-        lines.append(f"◈ {fmt_duration(track.duration)}")
-    if has_lyrics:
-        lines.append("<i>✎ Текст — следующим сообщением.</i>")
-    return "\n".join(lines)[:1000]
+    return "\n".join(lines)[:200]
 
 
 async def prefetch(tracks: list[Track], count: int = 5) -> None:
-    for t in tracks[:count]:
+    for item in tracks[:count]:
         try:
-            await get_lyrics_cached(t)
+            await get_lyrics_cached(item)
         except Exception:
             pass
-        if t.artwork:
+        if item.artwork:
             try:
-                await fetch_cover(http_session(), t.thumbnail_small())
+                await fetch_cover(http_session(), item.thumbnail_small())
             except Exception:
                 pass
 
@@ -165,7 +255,7 @@ async def open_album_entry(call: CallbackQuery, track: Track, qh: str, page: int
         f"<b>💿 {esc(track.title)}</b>\n"
         f"<b>◆</b> {esc(track.artist)}\n"
         + (f"<i>{meta} · {len(tracks)} треков</i>\n" if meta else f"<i>{len(tracks)} треков</i>\n")
-        + "\n<i>Нажми на трек — пришлю файл с обложкой и текстом. Или скачай весь альбом.</i>"
+        + f"\n<i>{t(await db.user_lang(call.from_user.id), 'album_tracks_hint')}</i>"
     )
     try:
         await call.message.edit_text(text, reply_markup=album_tracks_kb(track.source, track.collection_id, keys))
@@ -267,7 +357,7 @@ async def album_action(call: CallbackQuery):
             f"<b>💿 {esc(album.title)}</b>\n"
             f"<b>◆</b> {esc(album.artist)}\n"
             + (f"<i>{meta} · {len(tracks)} треков</i>\n" if meta else f"<i>{len(tracks)} треков</i>\n")
-            + "\n<i>Нажми на трек — пришлю файл с обложкой и текстом. Или скачай весь альбом.</i>"
+            + f"\n<i>{t(await db.user_lang(call.from_user.id), 'album_tracks_hint')}</i>"
         )
         try:
             await call.message.edit_text(text, reply_markup=album_tracks_kb(source, cid, keys))

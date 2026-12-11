@@ -30,14 +30,13 @@ async def download(track) -> Path:
         return existing
 
     out_base = config.AUDIO_DIR / track.key
-    base_cmd = _ytdlp_cmd()
+    base_cmd = _ytdlp_cmd() + [
+        # Без перекодирования в mp3 — экономит 5-20 секунд, m4a играет в Telegram как надо
+        "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+        "--no-playlist", "--no-warnings", "--no-progress", "-N", "4",
+    ]
     if has_ffmpeg():
-        base_cmd += [
-            "-x", "--audio-format", "mp3", "--audio-quality", "0",
-            "--embed-metadata", "--no-playlist", "--no-warnings",
-        ]
-    else:
-        base_cmd += ["-f", "bestaudio[ext=m4a]/bestaudio", "--no-playlist", "--no-warnings"]
+        base_cmd += ["--embed-metadata"]
 
     last_err = "источник не ответил"
     for source in _search_queries(track):
@@ -74,24 +73,18 @@ async def download(track) -> Path:
 
     raise RuntimeError("Не удалось скачать трек: " + last_err)
 
-    lines = [ln.strip() for ln in out.decode(errors="replace").splitlines() if ln.strip()]
-    if not lines:
-        found = cached_audio(track.key)
-        if found:
-            return found
-        raise RuntimeError("Файл не найден после загрузки")
-    return Path(lines[-1])
-
 
 async def download_url(url: str, name_hint: str = "link") -> Path:
     out_base = config.AUDIO_DIR / name_hint
     cmd = _ytdlp_cmd() + [
-        "-x", "--audio-format", "mp3", "--audio-quality", "0",
-        "--embed-metadata", "--no-playlist", "--no-warnings",
+        "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+        "--no-playlist", "--no-warnings", "--no-progress", "-N", "4",
         "-o", f"{out_base}.%(ext)s",
         "--print", "after_move:filepath",
         url,
     ]
+    if has_ffmpeg():
+        cmd += ["--embed-metadata"]
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
@@ -107,6 +100,50 @@ async def download_url(url: str, name_hint: str = "link") -> Path:
     if not lines:
         raise RuntimeError("Файл не найден после загрузки")
     return Path(lines[-1])
+
+
+async def download_url_many(url: str, name_hint: str, on_file=None) -> list[Path]:
+    dest = config.AUDIO_DIR / name_hint
+    dest.mkdir(parents=True, exist_ok=True)
+    cmd = _ytdlp_cmd() + [
+        "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+        "--yes-playlist", "--no-warnings", "--no-progress", "-N", "4",
+        "--no-playlist-reverse",
+        "-o", str(dest / "%(playlist_index)03d - %(title)s.%(ext)s"),
+        "--print", "after_move:filepath",
+        url,
+    ]
+    if has_ffmpeg():
+        cmd += ["--embed-metadata"]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("yt-dlp не найден. Установи: pip install yt-dlp") from exc
+
+    paths: list[Path] = []
+    while True:
+        line = await proc.stdout.readline()
+        if not line:
+            break
+        name = line.decode(errors="replace").strip()
+        if not name:
+            continue
+        candidate = Path(name)
+        if candidate.exists() and candidate.stat().st_size > 10_000:
+            paths.append(candidate)
+            if on_file:
+                try:
+                    await on_file(len(paths), candidate)
+                except Exception:
+                    pass
+    err = await proc.stderr.read()
+    await proc.wait()
+    if not paths and proc.returncode != 0:
+        tail = err.decode(errors="replace").strip().splitlines()[-3:]
+        raise RuntimeError("Ссылка не поддерживается или недоступна: " + " / ".join(tail))
+    return paths
 
 
 SUPPORTED_LINKS = (
