@@ -39,8 +39,6 @@ async def _send_track_list(call: CallbackQuery, title: str, track_dicts: list[di
         track = cch.get_track(key)
         if track:
             lines.append(track_list_line(i, track))
-    lines.append("")
-    lines.append("<i>Нажми на трек, чтобы открыть карточку.</i>")
     await call.message.edit_text("\n".join(lines), reply_markup=results_kb(qh, keys, 0))
     await call.answer()
 

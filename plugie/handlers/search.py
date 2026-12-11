@@ -1,5 +1,4 @@
 import asyncio
-import html
 import re
 
 from aiogram import F, Router
@@ -10,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from plugie import config, db
 from plugie.formatting import esc, track_list_line
 from plugie.i18n import t
-from plugie.keyboards import back_to_menu_kb, results_kb
+from plugie.keyboards import back_to_menu_kb, playlists_kb, results_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import deezer, itunes, lyrics
@@ -55,10 +54,10 @@ async def choose_mode(call: CallbackQuery, state: FSMContext):
     if mode not in MODES:
         await call.answer()
         return
-    label, prompt = MODES[mode]
+    lang = await db.user_lang(call.from_user.id)
     await state.set_state(SearchStates.waiting)
     await state.update_data(mode=mode)
-    text = f"<b>{label}</b>\n\n{prompt}"
+    text = f"<b>{t(lang, f'mode_{mode}')}</b>\n\n{t(lang, f'prompt_{mode}')}"
     if call.message and getattr(call.message, "message_id", 0):
         await call.message.edit_text(text, reply_markup=back_to_menu_kb())
     else:
@@ -88,21 +87,63 @@ INTENT_BUTTONS = {
 
 
 @router.message(F.text & ~F.text.startswith("/"))
+async def add_last_to_playlist(message: Message, name: str) -> None:
+    """Добавляет последний скачанный трек в плейлист (создаёт при необходимости)."""
+    lang = await db.user_lang(message.from_user.id)
+    data = cch.last_track.get(message.chat.id)
+    if not data:
+        await message.answer(t(lang, "need_track_first"))
+        return
+    key, track_dict = data
+    name = (name or "").strip()[:40]
+    if not name:
+        names = await db.playlist_list(message.from_user.id)
+        await message.answer(t(lang, "pl_pick_name"), reply_markup=playlists_kb(names))
+        return
+    created = await db.playlist_create(message.from_user.id, name)
+    await db.playlist_add_track(message.from_user.id, name, key, track_dict)
+    if created:
+        await message.answer(t(lang, "pl_created_added", name=esc(name)))
+    else:
+        await message.answer(t(lang, "pl_added", name=esc(name)))
+
+
+async def add_last_to_favorites(message: Message) -> None:
+    lang = await db.user_lang(message.from_user.id)
+    data = cch.last_track.get(message.chat.id)
+    if not data:
+        await message.answer(t(lang, "need_track_first"))
+        return
+    key, track_dict = data
+    await db.add_favorite(message.from_user.id, key, track_dict)
+    await message.answer(t(lang, "fav_added"))
+
+
 async def search_fallback(message: Message):
     text = message.text.strip()
     match = URL_RE.search(text)
     if match:
-        await handle_link(await message.answer("⌁ Смотрю ссылку…"), match.group(0))
+        lang = await db.user_lang(message.from_user.id)
+        await handle_link(await message.answer(t(lang, "link_looking")), match.group(0))
         return
     low = text.lower()
+    # «в плейлист …» / «в избранное» — добавить последний скачанный трек
+    if "в плейлист" in low or low.startswith("плейлист:"):
+        name = text.split("в плейлист", 1)[-1] if "в плейлист" in low else text.split(":", 1)[1]
+        await add_last_to_playlist(message, name.strip(" :«»"))
+        return
+    if "в избранное" in low or low.startswith("избранное:"):
+        await add_last_to_favorites(message)
+        return
     for keyword, (icon, callback) in INTENT_BUTTONS.items():
         if keyword in low and len(low) <= 30:
             from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+            lang = await db.user_lang(message.from_user.id)
             kb = InlineKeyboardMarkup(
-                inline_keyboard=[[InlineKeyboardButton(text=f"{icon} Открыть", callback_data=callback)]]
+                inline_keyboard=[[InlineKeyboardButton(text=t(lang, "open_btn"), callback_data=callback)]]
             )
-            await message.answer(f"⌁ Понял: <b>{esc(keyword)}</b> — вот нужный раздел.", reply_markup=kb)
+            await message.answer(t(lang, "intent_open", kw=esc(keyword)), reply_markup=kb)
             return
     await run_mode(message, "title", text)
 
@@ -126,7 +167,8 @@ def _parse_years(q: str) -> tuple[list[str], str]:
 
 
 async def run_mode(message: Message, mode: str, q: str) -> None:
-    status = await message.answer("⌁ Ищу…")
+    lang = await db.user_lang(message.from_user.id)
+    status = await message.answer("⌁ …")
     try:
         if mode == "link":
             await handle_link(status, q)
@@ -148,10 +190,7 @@ async def run_mode(message: Message, mode: str, q: str) -> None:
         return
 
     if not tracks:
-        await status.edit_text(
-            "∅ Ничего не нашлось.\nПопробуй изменить запрос или выбрать другой способ поиска.",
-            reply_markup=back_to_menu_kb(),
-        )
+        await status.edit_text(t(lang, "not_found"), reply_markup=back_to_menu_kb())
         return
     await render_results(status, mode, q, tracks, note=note)
 
@@ -159,12 +198,13 @@ async def run_mode(message: Message, mode: str, q: str) -> None:
 async def collect(mode: str, q: str) -> tuple[list[Track], str]:
     note = ""
     if mode == "title":
-        tracks = _dedupe(await itunes.search(q) + await deezer.search(q))
+        it, dz = await asyncio.gather(itunes.search(q), deezer.search(q))
+        tracks = _dedupe(it + dz)
     elif mode == "artist":
         tracks = _dedupe(await itunes.search(q, attribute="artistTerm"))
     elif mode == "album":
         tracks = _dedupe(await itunes.search(q, entity="album"))
-        note = "Выбери альбом — откроется список треков и кнопка скачивания всего альбома."
+        note = "album_note"
     elif mode == "genre":
         tracks = _dedupe(await itunes.search(q, attribute="genreTerm"))
     elif mode == "top":
@@ -185,7 +225,7 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
                 tracks.append(item_track)
                 if item.get("plainLyrics"):
                     await db.cache_lyrics(item.get("artistName") or "", item.get("trackName") or "", item["plainLyrics"])
-        note = "✎ Найдено по фрагменту текста. Открой трек — текст уже внутри сообщения."
+        note = "lyrics_found_note"
     elif mode == "year":
         years, keyword = _parse_years(q)
         if not years:
@@ -207,7 +247,6 @@ async def render_results(
     page: int = 0,
     note: str = "",
 ) -> None:
-    label, _ = MODES.get(mode, ("♪", ""))
     lang = await db.user_lang(target.from_user.id) if target.from_user else "ru"
     keys = [cch.remember_track(tr) for tr in tracks]
     qh = cch.query_hash(f"{mode}:{q.lower()}")
@@ -216,20 +255,14 @@ async def render_results(
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
-    lines = [
-        t(lang, "results_line", label=html.escape(label), count=len(tracks))
-        + f" · «{html.escape(q)}»",
-        "",
-    ]
+    lines = []
     if note:
-        lines.append(f"<i>{html.escape(note)}</i>")
+        lines.append(f"<i>{t(lang, note)}</i>")
         lines.append("")
     for i, key in enumerate(keys[page * per:(page + 1) * per], start=1):
         track = cch.get_track(key)
         if track:
             lines.append(track_list_line(i, track, mode))
-    lines.append("")
-    lines.append(t(lang, "tap_hint"))
     text = "\n".join(lines)
     kb = results_kb(qh, keys, page, mode, lang)
     try:
@@ -265,8 +298,11 @@ async def handle_link(status: Message, url: str) -> None:
         meta_tracks, service = await links.extract_tracks(url)
     except Exception:
         meta_tracks, service = [], "generic"
+    lang = await db.user_lang(user_id)
     if meta_tracks:
-        await status.edit_text(f"◈ {SERVICE_LABELS.get(service, service)}: нашёл {len(meta_tracks)} треков — качаю…")
+        await status.edit_text(
+            t(lang, "link_found", service=SERVICE_LABELS.get(service, service), count=len(meta_tracks))
+        )
         await batch_download_tracks(status.bot, chat_id, user_id, meta_tracks, label=SERVICE_LABELS.get(service, "Плейлист"), status=status)
         return
 
@@ -283,20 +319,17 @@ async def handle_link(status: Message, url: str) -> None:
         except Exception:
             pass
         try:
-            await status.edit_text(f"⌁ Скачиваю по ссылке · скачано {count}")
+            await status.edit_text(t(lang, "link_progress", count=count))
         except Exception:
             pass
 
     try:
         paths = await downloader.download_url_many(url, hint, on_file=on_file)
     except RuntimeError as exc:
-        await status.edit_text(
-            f"⚠ {esc(str(exc))}\n\n"
-            "<i>Spotify/Apple/Яндекс качаю по названию треков; аудио — с YouTube, SoundCloud, VK, Bandcamp, TikTok и подобных.</i>",
-        )
+        await status.edit_text(t(lang, "link_fail", err=esc(str(exc))))
         return
     except Exception as exc:  # noqa: BLE001
-        await status.edit_text(f"⚠ Не удалось скачать: {esc(str(exc))[:200]}")
+        await status.edit_text(t(lang, "link_fail", err=esc(str(exc))[:200]))
         return
 
     if not paths:

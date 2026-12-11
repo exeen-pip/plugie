@@ -58,6 +58,7 @@ def settings_kb(lang: str = "ru") -> InlineKeyboardMarkup:
 
 
 def results_kb(qh: str, keys: list[str], page: int, mode: str = "title", lang: str = "ru") -> InlineKeyboardMarkup:
+    """Минимально: цифры в один ряд, пагинация (если надо) и одна кнопка меню."""
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
@@ -66,13 +67,14 @@ def results_kb(qh: str, keys: list[str], page: int, mode: str = "title", lang: s
     action = "open" if mode == "album" else "getall"
     for i, key in enumerate(chunk, start=1):
         kb.button(text=str(i), callback_data=f"tr:{key}:{action}:{qh}:{page}")
+    sizes = [len(chunk)]
     if total_pages > 1:
         kb.button(text="◀", callback_data=f"pg:{qh}:{page - 1}")
-        kb.button(text=f"· {page + 1}/{total_pages} ·", callback_data="noop")
+        kb.button(text=f"{page + 1}/{total_pages}", callback_data="noop")
         kb.button(text="▶", callback_data=f"pg:{qh}:{page + 1}")
-    kb.button(text=t(lang, "new_search"), callback_data="menu:search")
-    kb.button(text=t(lang, "menu"), callback_data="menu:main")
-    sizes = [1] + ([3] if total_pages > 1 else []) + [2]
+        sizes.append(3)
+    kb.button(text="☰", callback_data="menu:main")
+    sizes.append(1)
     kb.adjust(*sizes)
     return kb.as_markup()
 

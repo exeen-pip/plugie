@@ -46,6 +46,7 @@ def track_card(track: Track, lyrics: str | None = None, note: str | None = None)
 
 
 def track_list_line(index: int, track: Track, mode: str = "title") -> str:
+    """Строка списка в стиле референса: «2:49 artist - title»."""
     dur = fmt_duration(track.duration) + " " if track.duration else ""
     extra = []
     if mode == "year" and track.year:
@@ -53,7 +54,7 @@ def track_list_line(index: int, track: Track, mode: str = "title") -> str:
     if mode == "top" and track.rank:
         extra.append(rank_bar(track.rank))
     tail = (" · " + " ".join(extra)) if extra else ""
-    return f"{dur}<b>{esc(track.title)}</b> - {esc(track.artist)}{tail}"
+    return f"{dur}{esc(track.artist)} - {esc(track.title)}{tail}"
 
 
 def offline_note() -> str:

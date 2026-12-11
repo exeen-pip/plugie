@@ -14,7 +14,7 @@ router = Router(name="start")
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     lang = await db.user_lang(message.from_user.id)
-    await message.answer(t(lang, "welcome"), reply_markup=main_menu(lang))
+    await message.answer(t(lang, "welcome", version=config.VERSION), reply_markup=main_menu(lang))
 
 
 @router.message(Command("help"))
@@ -34,24 +34,10 @@ def commands_kb(lang: str):
     )
 
 
-COMMANDS_TEXT_RU = (
-    "<b>⌨ Просто пиши боту фразами — он сам поймёт:</b>\n\n"
-    "<blockquote>«название песни» — найти и скачать\n"
-    "«рандом» / «случайный» — случайный трек\n"
-    "«чарты» / «топ» — чарты по жанрам\n"
-    "«избранное» — открыть избранное\n"
-    "«история» — что слушал\n"
-    "«плейлисты» — мои плейлисты\n"
-    "«ссылка …» или просто ссылка — скачать трек/плейлист\n"
-    "«текст: фрагмент песни» — поиск по тексту\n"
-    "«жанр: рок», «2019», «автор: Кино» — точный поиск</blockquote>\n\n"
-    "<b>Слэш-команды:</b> /start · /settings · /random · /playlists · /chart · /free · /commands"
-)
-
-
 @router.message(Command("commands"))
 async def cmd_commands(message: Message):
-    await message.answer(COMMANDS_TEXT_RU, reply_markup=commands_kb("ru"))
+    lang = await db.user_lang(message.from_user.id)
+    await message.answer(t(lang, "commands_text"), reply_markup=commands_kb(lang))
 
 
 @router.message(Command("settings"))
@@ -72,7 +58,7 @@ async def send_settings(target, lang: str) -> None:
 async def cb_main(call: CallbackQuery, state: FSMContext):
     await state.clear()
     lang = await db.user_lang(call.from_user.id)
-    await edit_or_answer(call, t(lang, "welcome"), main_menu(lang))
+    await edit_or_answer(call, t(lang, "welcome", version=config.VERSION), main_menu(lang))
 
 
 @router.callback_query(F.data == "menu:search")
@@ -117,7 +103,8 @@ async def cb_set_author(call: CallbackQuery):
 async def cb_set_lang(call: CallbackQuery):
     new_lang = call.data.split(":")[2]
     await db.set_user_lang(call.from_user.id, new_lang)
-    await call.answer(t(new_lang, "lang_done"), show_alert=True)
+    lang_label = "English" if new_lang == "en" else "Русский"
+    await call.answer(t(new_lang, "lang_done", lang=lang_label), show_alert=True)
     text = (
         f"{t(new_lang, 'settings_title')}\n\n"
         f"{t(new_lang, 'settings_body', version=config.VERSION)}"

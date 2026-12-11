@@ -82,9 +82,18 @@ async def deliver_track(
     status: Message | None = None,
     origin_msg_id: int | None = None, inline_msg_id: str | None = None,
 ) -> None:
+    # Параллельно: качаем файл + обложку + текст — всё одновременно, не по очереди
+    dl_task = asyncio.create_task(downloader.download(track))
+    cover_task = (
+        asyncio.create_task(fetch_cover(http_session(), track.thumbnail_small()))
+        if track.artwork else None
+    )
+    lyrics_task = asyncio.create_task(get_lyrics_cached(track))
+
     try:
-        path = await downloader.download(track)
+        path = await dl_task
     except (RuntimeError, OfflineError) as exc:
+        lyrics_task.cancel()
         text = f"⚠ {esc(str(exc))}"
         if status:
             try:
@@ -96,22 +105,19 @@ async def deliver_track(
         return
 
     cover = None
-    if track.artwork:
-        cover = await fetch_cover(http_session(), track.thumbnail_small())
-    lyrics_text = await get_lyrics_cached(track)
+    if cover_task:
+        try:
+            cover = await cover_task
+        except Exception:
+            cover = None
 
     header = short_caption(track)
-    caption = header
-    if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
-        cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
-        caption = header + f"\n<blockquote expandable>{esc(cut)}</blockquote>"
-
     sent = await bot.send_audio(
         chat_id,
         FSInputFile(path),
         title=track.title[:60] or path.stem[:60],
         performer=track.artist[:60] or "Plugie",
-        caption=caption,
+        caption=header,
         thumbnail=FSInputFile(cover) if cover else None,
     )
     try:
@@ -120,14 +126,31 @@ async def deliver_track(
             await db.save_audio_file(track.key, file_id)
     except Exception:
         pass
+    cch.last_track[chat_id] = (track.key, track.to_dict())
 
-    if lyrics_text and caption == header:
+    # Текст дотягиваем в то же сообщение (файл уже уехал — не ждём его)
+    lyrics_text = None
+    try:
+        lyrics_text = await lyrics_task
+    except Exception:
+        lyrics_text = None
+
+    if lyrics_text:
         cut = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
-        await bot.send_message(
-            chat_id,
-            f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
-            f"<blockquote expandable>{esc(cut)}</blockquote>",
-        )
+        if len(header) + len(cut) + 60 <= 1024:
+            short_cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
+            try:
+                await bot.edit_message_caption(
+                    chat_id=chat_id,
+                    message_id=sent.message_id,
+                    caption=header + f"\n<blockquote expandable>{esc(short_cut)}</blockquote>",
+                )
+            except Exception:
+                await bot.send_message(
+                    chat_id,
+                    f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                    f"<blockquote expandable>{esc(cut)}</blockquote>",
+                )
 
     if status:
         try:
@@ -141,8 +164,9 @@ async def deliver_track(
             pass
     if inline_msg_id:
         try:
+            lang = await db.user_lang(user_id)
             await bot.edit_message_text(
-                f"✓ Отправлено: <b>{esc(track.label)}</b>",
+                t(lang, "sent_ok", label=esc(track.label)),
                 inline_message_id=inline_msg_id,
             )
         except Exception:
@@ -231,7 +255,7 @@ async def open_album_entry(call: CallbackQuery, track: Track, qh: str, page: int
         f"<b>💿 {esc(track.title)}</b>\n"
         f"<b>◆</b> {esc(track.artist)}\n"
         + (f"<i>{meta} · {len(tracks)} треков</i>\n" if meta else f"<i>{len(tracks)} треков</i>\n")
-        + "\n<i>Нажми на трек — пришлю файл с обложкой и текстом. Или скачай весь альбом.</i>"
+        + f"\n<i>{t(await db.user_lang(call.from_user.id), 'album_tracks_hint')}</i>"
     )
     try:
         await call.message.edit_text(text, reply_markup=album_tracks_kb(track.source, track.collection_id, keys))
@@ -333,7 +357,7 @@ async def album_action(call: CallbackQuery):
             f"<b>💿 {esc(album.title)}</b>\n"
             f"<b>◆</b> {esc(album.artist)}\n"
             + (f"<i>{meta} · {len(tracks)} треков</i>\n" if meta else f"<i>{len(tracks)} треков</i>\n")
-            + "\n<i>Нажми на трек — пришлю файл с обложкой и текстом. Или скачай весь альбом.</i>"
+            + f"\n<i>{t(await db.user_lang(call.from_user.id), 'album_tracks_hint')}</i>"
         )
         try:
             await call.message.edit_text(text, reply_markup=album_tracks_kb(source, cid, keys))
