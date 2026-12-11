@@ -34,6 +34,15 @@ CREATE TABLE IF NOT EXISTS playlists (
     created INTEGER DEFAULT (strftime('%s','now')),
     PRIMARY KEY (user_id, name)
 );
+CREATE TABLE IF NOT EXISTS audio_files (
+    key     TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    at      INTEGER DEFAULT (strftime('%s','now'))
+);
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER PRIMARY KEY,
+    lang    TEXT DEFAULT 'ru'
+);
 CREATE TABLE IF NOT EXISTS playlist_tracks (
     user_id  INTEGER NOT NULL,
     playlist TEXT NOT NULL,
@@ -173,3 +182,29 @@ async def playlist_tracks(user_id: int, name: str) -> list[dict]:
         (user_id, name),
     )
     return [json.loads(r["data"]) for r in await cur.fetchall()]
+
+
+async def save_audio_file(key: str, file_id: str) -> None:
+    await _db.execute(
+        "INSERT OR REPLACE INTO audio_files(key, file_id) VALUES(?,?)", (key, file_id)
+    )
+    await _db.commit()
+
+
+async def get_audio_file(key: str) -> str | None:
+    cur = await _db.execute("SELECT file_id FROM audio_files WHERE key=?", (key,))
+    row = await cur.fetchone()
+    return row["file_id"] if row else None
+
+
+async def user_lang(user_id: int) -> str:
+    cur = await _db.execute("SELECT lang FROM user_settings WHERE user_id=?", (user_id,))
+    row = await cur.fetchone()
+    return row["lang"] if row else "ru"
+
+
+async def set_user_lang(user_id: int, lang: str) -> None:
+    await _db.execute(
+        "INSERT OR REPLACE INTO user_settings(user_id, lang) VALUES(?,?)", (user_id, lang)
+    )
+    await _db.commit()

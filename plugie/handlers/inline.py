@@ -3,11 +3,12 @@ from aiogram.types import (
     ChosenInlineResult,
     InlineQuery,
     InlineQueryResultArticle,
+    InlineQueryResultCachedAudio,
     InputTextMessageContent,
 )
 
 from plugie import db
-from plugie.formatting import track_card
+from plugie.formatting import fmt_duration, track_card
 from plugie.keyboards import package_kb as track_kb
 from plugie.models import Track
 from plugie.services import cache as cch
@@ -64,10 +65,21 @@ async def inline_search(query: InlineQuery):
         return
 
     results = []
-    from plugie.formatting import fmt_duration
 
     for t in tracks[offset:offset + 30]:
         key = cch.remember_track(t)
+        # Если трек уже скачивали — отправляем сам аудиофайл, а не карточку
+        cached_file_id = await db.get_audio_file(t.key)
+        if cached_file_id:
+            results.append(
+                InlineQueryResultCachedAudio(
+                    id=f"tr:{key}",
+                    audio_file_id=cached_file_id,
+                    caption=f"<b>{t.title[:80]}</b> — {t.artist[:80]}",
+                    parse_mode="HTML",
+                )
+            )
+            continue
         cached_lyrics = await db.get_lyrics(t.artist, t.title)
         text = track_card(t, lyrics=cached_lyrics, note="⬇ Кнопка «Получить трек» — полный файл + текст.")
         results.append(

@@ -46,17 +46,14 @@ def track_card(track: Track, lyrics: str | None = None, note: str | None = None)
 
 
 def track_list_line(index: int, track: Track, mode: str = "title") -> str:
-    meta = []
-    if track.duration:
-        meta.append(fmt_duration(track.duration))
+    dur = fmt_duration(track.duration) + " " if track.duration else ""
+    extra = []
     if mode == "year" and track.year:
-        meta.append(track.year)
-    if mode == "genre" and track.genre:
-        meta.append(esc(track.genre))
+        extra.append(track.year)
     if mode == "top" and track.rank:
-        meta.append(rank_bar(track.rank))
-    tail = f" <i>({', '.join(meta)})</i>" if meta else ""
-    return f"{index}. <b>{esc(track.title)}</b> — {esc(track.artist)}{tail}"
+        extra.append(rank_bar(track.rank))
+    tail = (" · " + " ".join(extra)) if extra else ""
+    return f"{dur}<b>{esc(track.title)}</b> - {esc(track.artist)}{tail}"
 
 
 def offline_note() -> str:

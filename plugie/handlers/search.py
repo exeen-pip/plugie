@@ -7,8 +7,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
-from plugie import config
+from plugie import config, db
 from plugie.formatting import esc, track_list_line
+from plugie.i18n import t
 from plugie.keyboards import back_to_menu_kb, results_kb
 from plugie.models import Track
 from plugie.services import cache as cch
@@ -75,6 +76,16 @@ async def search_by_state(message: Message, state: FSMContext):
 
 URL_RE = re.compile(r"https?://\S+|www\.\S+")
 
+INTENT_BUTTONS = {
+    "рандом": ("🎲", "misc:random"),
+    "случайн": ("🎲", "misc:random"),
+    "чарт": ("▲", "misc:charts"),
+    "топ": ("▲", "misc:charts"),
+    "избран": ("♥", "lib:fav:0"),
+    "истори": ("🕘", "lib:hist:0"),
+    "плейлист": ("▤", "pl:list:0"),
+}
+
 
 @router.message(F.text & ~F.text.startswith("/"))
 async def search_fallback(message: Message):
@@ -83,17 +94,27 @@ async def search_fallback(message: Message):
     if match:
         await handle_link(await message.answer("⌁ Смотрю ссылку…"), match.group(0))
         return
+    low = text.lower()
+    for keyword, (icon, callback) in INTENT_BUTTONS.items():
+        if keyword in low and len(low) <= 30:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text=f"{icon} Открыть", callback_data=callback)]]
+            )
+            await message.answer(f"⌁ Понял: <b>{esc(keyword)}</b> — вот нужный раздел.", reply_markup=kb)
+            return
     await run_mode(message, "title", text)
 
 
 def _dedupe(tracks: list[Track], limit: int = 25) -> list[Track]:
     seen: set[str] = set()
     out: list[Track] = []
-    for t in tracks:
-        if not t.title or t.key in seen:
+    for item in tracks:
+        if not item.title or item.key in seen:
             continue
-        seen.add(t.key)
-        out.append(t)
+        seen.add(item.key)
+        out.append(item)
     return out[:limit]
 
 
@@ -159,9 +180,9 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
         found = await lyrics.search_lyrics(q)
         tracks = []
         for item in found:
-            t = Track(title=item.get("trackName") or "", artist=item.get("artistName") or "", source="lrclib")
-            if t.title:
-                tracks.append(t)
+            item_track = Track(title=item.get("trackName") or "", artist=item.get("artistName") or "", source="lrclib")
+            if item_track.title:
+                tracks.append(item_track)
                 if item.get("plainLyrics"):
                     await db.cache_lyrics(item.get("artistName") or "", item.get("trackName") or "", item["plainLyrics"])
         note = "✎ Найдено по фрагменту текста. Открой трек — текст уже внутри сообщения."
@@ -171,7 +192,7 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
             raise RuntimeError("Укажи хотя бы один год: 2019 или 2015-2020")
         low, high = min(years), max(years)
         base = _dedupe(await itunes.search(keyword or "music", limit=100))
-        tracks = [t for t in base if t.year and low <= t.year <= high]
+        tracks = [x for x in base if x.year and low <= x.year <= high]
         note = f"⌛ Треки {low}–{high}." if low != high else f"⌛ Треки {low} года."
     else:
         tracks = _dedupe(await itunes.search(q))
@@ -187,7 +208,8 @@ async def render_results(
     note: str = "",
 ) -> None:
     label, _ = MODES.get(mode, ("♪", ""))
-    keys = [cch.remember_track(t) for t in tracks]
+    lang = await db.user_lang(target.from_user.id) if target.from_user else "ru"
+    keys = [cch.remember_track(tr) for tr in tracks]
     qh = cch.query_hash(f"{mode}:{q.lower()}")
     if target.chat:
         cch.last_results[target.chat.id] = (qh, keys, page, mode)
@@ -195,8 +217,8 @@ async def render_results(
     total_pages = max(1, (len(keys) + per - 1) // per)
     page = max(0, min(page, total_pages - 1))
     lines = [
-        f"<b>🔍 {label}</b>",
-        f"<i>Запрос: «{html.escape(q)}» · найдено {len(tracks)}</i>",
+        t(lang, "results_line", label=html.escape(label), count=len(tracks))
+        + f" · «{html.escape(q)}»",
         "",
     ]
     if note:
@@ -207,9 +229,9 @@ async def render_results(
         if track:
             lines.append(track_list_line(i, track, mode))
     lines.append("")
-    lines.append("<i>Нажми номер под списком — пришлю файл с обложкой и текстом.</i>")
+    lines.append(t(lang, "tap_hint"))
     text = "\n".join(lines)
-    kb = results_kb(qh, keys, page, mode)
+    kb = results_kb(qh, keys, page, mode, lang)
     try:
         await target.edit_text(text, reply_markup=kb)
     except Exception:

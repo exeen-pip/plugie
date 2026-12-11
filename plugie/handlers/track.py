@@ -5,8 +5,9 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from plugie import config
 from plugie import db
-from plugie.formatting import esc, fmt_duration
-from plugie.keyboards import album_tracks_kb, package_kb, playlist_pick_kb
+from plugie.formatting import esc
+from plugie.i18n import t
+from plugie.keyboards import album_tracks_kb, playlist_pick_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import downloader, itunes, lyrics
@@ -31,7 +32,10 @@ async def track_action(call: CallbackQuery):
         await call.answer()
         is_audio_msg = getattr(call.message, "audio", None) is not None
         origin_id = call.message.message_id if (call.message and not is_audio_msg and not call.inline_message_id) else None
-        status = await call.bot.send_message(chat_id, f"⌁ Готовлю: <b>{esc(track.label)}</b>")
+        lang = await db.user_lang(call.from_user.id)
+        status = await call.bot.send_message(
+            chat_id, t(lang, "preparing", label=f"<b>{esc(track.label)}</b>")
+        )
         asyncio.create_task(
             deliver_track(
                 call.bot, chat_id, call.from_user.id, track, status,
@@ -54,7 +58,10 @@ async def track_action(call: CallbackQuery):
 
 
 async def deliver_now(call: CallbackQuery, chat_id: int, track: Track) -> None:
-    status = await call.bot.send_message(chat_id, f"⌁ Готовлю: <b>{esc(track.label)}</b>")
+    lang = await db.user_lang(call.from_user.id)
+    status = await call.bot.send_message(
+        chat_id, t(lang, "preparing", label=f"<b>{esc(track.label)}</b>")
+    )
     asyncio.create_task(deliver_track(call.bot, chat_id, call.from_user.id, track, status))
 
 
@@ -93,25 +100,33 @@ async def deliver_track(
         cover = await fetch_cover(http_session(), track.thumbnail_small())
     lyrics_text = await get_lyrics_cached(track)
 
-    caption = short_caption(track, lyrics_text is not None)
-    fav = await db.is_favorite(user_id, track.key)
-    await bot.send_audio(
+    header = short_caption(track)
+    caption = header
+    if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
+        cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
+        caption = header + f"\n<blockquote expandable>{esc(cut)}</blockquote>"
+
+    sent = await bot.send_audio(
         chat_id,
         FSInputFile(path),
         title=track.title[:60] or path.stem[:60],
         performer=track.artist[:60] or "Plugie",
         caption=caption,
         thumbnail=FSInputFile(cover) if cover else None,
-        reply_markup=package_kb(track, fav=fav),
     )
+    try:
+        file_id = sent.audio.file_id
+        if file_id:
+            await db.save_audio_file(track.key, file_id)
+    except Exception:
+        pass
 
-    if lyrics_text:
+    if lyrics_text and caption == header:
         cut = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
         await bot.send_message(
             chat_id,
             f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
-            f"<blockquote expandable>{esc(cut)}</blockquote>\n"
-            "<i>Текст сохранён в кэше — доступен и без интернета.</i>",
+            f"<blockquote expandable>{esc(cut)}</blockquote>",
         )
 
     if status:
@@ -179,26 +194,22 @@ async def batch_download_tracks(
         pass
 
 
-def short_caption(track: Track, has_lyrics: bool) -> str:
+def short_caption(track: Track) -> str:
     lines = [f"<b>♪ {esc(track.title)}</b>", f"<b>◆</b> {esc(track.artist)}"]
     if track.album:
         lines.append(f"◈ {esc(track.album)}" + (f" · {track.year}" if track.year else ""))
-    if track.duration:
-        lines.append(f"◈ {fmt_duration(track.duration)}")
-    if has_lyrics:
-        lines.append("<i>✎ Текст — следующим сообщением.</i>")
-    return "\n".join(lines)[:1000]
+    return "\n".join(lines)[:200]
 
 
 async def prefetch(tracks: list[Track], count: int = 5) -> None:
-    for t in tracks[:count]:
+    for item in tracks[:count]:
         try:
-            await get_lyrics_cached(t)
+            await get_lyrics_cached(item)
         except Exception:
             pass
-        if t.artwork:
+        if item.artwork:
             try:
-                await fetch_cover(http_session(), t.thumbnail_small())
+                await fetch_cover(http_session(), item.thumbnail_small())
             except Exception:
                 pass
 

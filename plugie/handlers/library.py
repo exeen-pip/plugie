@@ -1,6 +1,7 @@
 import html
 
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -56,6 +57,13 @@ async def library_action(call: CallbackQuery):
         await _send_track_list(call, "🕘 История", items, "hist")
     else:
         await call.answer()
+
+
+@router.message(Command("playlists"))
+async def cmd_playlists(message: Message):
+    names = await db.playlist_list(message.from_user.id)
+    text = "<b>▤ Мои плейлисты</b>" if names else "<b>▤ Мои плейлисты</b>\n\n∅ Пока пусто — создай первый!"
+    await message.answer(text, reply_markup=playlists_kb(names))
 
 
 @router.callback_query(F.data.startswith("pl:"))
