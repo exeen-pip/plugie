@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from plugie import config, db
 from plugie.formatting import esc, track_list_line
 from plugie.i18n import t
-from plugie.keyboards import back_to_menu_kb, playlists_kb, results_kb
+from plugie.keyboards import back_to_menu_kb, results_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import deezer, itunes, lyrics
@@ -86,7 +86,6 @@ INTENT_BUTTONS = {
 }
 
 
-@router.message(F.text & ~F.text.startswith("/"))
 async def add_last_to_playlist(message: Message, name: str) -> None:
     """Добавляет последний скачанный трек в плейлист (создаёт при необходимости)."""
     lang = await db.user_lang(message.from_user.id)
@@ -97,8 +96,16 @@ async def add_last_to_playlist(message: Message, name: str) -> None:
     key, track_dict = data
     name = (name or "").strip()[:40]
     if not name:
+        # Нет имени — покажем плейлисты кнопками: тап добавит ПОСЛЕДНИЙ трек
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
         names = await db.playlist_list(message.from_user.id)
-        await message.answer(t(lang, "pl_pick_name"), reply_markup=playlists_kb(names))
+        rows = [
+            [InlineKeyboardButton(text=f"➕ {n[:28]}", callback_data=f"pl:add:{n[:24]}:{key}:0:0")]
+            for n in names
+        ]
+        kb = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+        await message.answer(t(lang, "pl_pick_name"), reply_markup=kb)
         return
     created = await db.playlist_create(message.from_user.id, name)
     await db.playlist_add_track(message.from_user.id, name, key, track_dict)
@@ -119,6 +126,7 @@ async def add_last_to_favorites(message: Message) -> None:
     await message.answer(t(lang, "fav_added"))
 
 
+@router.message(F.text & ~F.text.startswith("/"))
 async def search_fallback(message: Message):
     text = message.text.strip()
     match = URL_RE.search(text)

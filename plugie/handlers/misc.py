@@ -60,17 +60,29 @@ async def cb_random(call: CallbackQuery):
 
 
 async def send_random(message: Message) -> None:
+    lang = await db.user_lang(message.from_user.id)
     try:
-        chart = await deezer.top(limit=50)
+        # Половина шансов — общий чарт, половина — случайный жанр: больше разнообразия
+        import random as _rnd
+
+        if _rnd.random() < 0.5:
+            gid = _rnd.choice(list(CHART_GENRES.values()))[1]
+            chart = await deezer.top(limit=100, genre_id=gid)
+        else:
+            chart = await deezer.top(limit=100)
     except OfflineError:
-        lang = await db.user_lang(message.from_user.id)
         await message.answer(t(lang, "no_network"))
         return
     if not chart:
-        lang = await db.user_lang(message.from_user.id)
         await message.answer(t(lang, "empty_charts"))
         return
-    track = random.choice(chart)
+    # Не повторяем то, что недавно слушал
+    try:
+        recent = {item.get("key") for item in await db.list_history(message.from_user.id, 25)}
+    except Exception:
+        recent = set()
+    pool = [tr for tr in chart if tr.key not in recent] or chart
+    track = random.choice(pool)
     await send_track_preview(message, track)
 
 
