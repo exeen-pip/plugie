@@ -100,8 +100,9 @@ async def playlist_action(call: CallbackQuery, state: FSMContext):
         )
         await call.answer("🗑 Удалено")
     elif action == "add":
-        # pl:add:{name}:{key}:{qh}:{page} — имя может содержать ":", поэтому берём с конца
-        name, key = ":".join(parts[2:-2]), parts[-2]
+        # pl:add:{name}:{key}:{qh}:{page} — имя может содержать ":", поэтому ключ берём как parts[-3]
+        # (два последних поля — qh и page, qh бывает пустым)
+        name, key = ":".join(parts[2:-3]), parts[-3]
         track = cch.get_track(key)
         if not track:
             await call.answer("⌁ Трек устарел", show_alert=True)

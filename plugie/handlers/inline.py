@@ -1,18 +1,20 @@
 import asyncio
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.types import (
     ChosenInlineResult,
+    FSInputFile,
     InlineQuery,
     InlineQueryResultArticle,
     InlineQueryResultCachedAudio,
+    InputMediaAudio,
     InputTextMessageContent,
 )
 
 from plugie import db
 from plugie.i18n import t
 from plugie.formatting import esc, fmt_duration, track_card
-from plugie.keyboards import package_kb as track_kb
+from plugie.keyboards import package_kb as track_kb, song_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import deezer, itunes, lyrics
@@ -132,9 +134,78 @@ async def _search(mode: str, term: str) -> list[Track]:
 
 
 @router.chosen_inline_result(F.result_id.startswith("tr:"))
-async def inline_chosen(chosen: ChosenInlineResult):
+async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
     key = chosen.result_id.split(":", 1)[1]
     track = cch.get_track(key)
     if not track:
         return
     await db.add_history(chosen.from_user.id, key, track.to_dict())
+
+    # Уже есть файл на серверах Telegram — инлайн сам отправил настоящее аудио.
+    if await db.get_audio_file(key):
+        return
+    # Иначе Telegram не даёт отправить файл напрямую из инлайна — но мы можем
+    # заменить карточку (текст) на настоящее аудио через editMessageMedia.
+    imid = chosen.inline_message_id
+    if not imid:
+        return
+
+    from plugie.services import downloader
+
+    try:
+        await bot.edit_message_text(
+            f"⏳ <b>{esc(track.title)}</b> — скачиваю…", inline_message_id=imid, parse_mode="HTML"
+        )
+    except Exception:
+        pass
+    try:
+        path = await downloader.download(track)
+    except Exception as exc:
+        try:
+            await bot.edit_message_text(
+                f"⚠ Не удалось скачать <b>{esc(track.title)}</b>: {esc(str(exc))}",
+                inline_message_id=imid,
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        return
+    caption = f"<b>{esc(track.title)}</b> — {esc(track.artist)}"
+    lyr = None
+    try:
+        lyr = await asyncio.wait_for(asyncio.shield(_inline_lyrics(track)), timeout=5)
+    except Exception:
+        lyr = None
+    if lyr and len(caption) + len(lyr) + 60 <= 1024:
+        cut = lyr if len(lyr) <= 900 else lyr[:900] + " …"
+        caption += f"\n<blockquote expandable>{esc(cut)}</blockquote>"
+    try:
+        await bot.edit_message_media(
+            inline_message_id=imid,
+            media=InputMediaAudio(
+                media=FSInputFile(path),
+                title=track.title[:60] or "Plugie",
+                performer=track.artist[:60] or "Plugie",
+                caption=caption,
+                parse_mode="HTML",
+            ),
+            reply_markup=song_kb(key),
+        )
+    except Exception:
+        try:
+            await bot.edit_message_text(
+                f"✓ <b>{esc(track.title)}</b> скачана — открой бота, чтобы получить файл.",
+                inline_message_id=imid,
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+
+async def _inline_lyrics(track: Track) -> str | None:
+    from plugie.handlers.track import get_lyrics_cached
+
+    try:
+        return await get_lyrics_cached(track)
+    except Exception:
+        return None

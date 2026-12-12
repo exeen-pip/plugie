@@ -220,31 +220,66 @@ async def run_mode(message: Message, mode: str, q: str) -> None:
 async def collect(mode: str, q: str) -> tuple[list[Track], str]:
     note = ""
     if mode == "title":
+        async def _scored(lst: list[Track], weight: int = 8000) -> dict[str, tuple[int, Track]]:
+            # rank есть у Deezer; для источников без рейтинга (iTunes, LRCLIB, YouTube)
+            # синтезируем его из позиции — чем выше в выдаче источника, тем популярнее.
+            # Вес ниже реальных рангов Deezer у хитов, но iTunes-топ ещё конкурентоспособен
+            out: dict[str, tuple[int, Track]] = {}
+            for i, tr in enumerate(lst):
+                if not tr.title:
+                    continue
+                sc = tr.rank or (25 - i) * weight
+                cur = out.get(tr.key)
+                if cur is None or sc > cur[0]:
+                    out[tr.key] = (sc, tr)
+            return out
+
+        def _merge(base: dict[str, tuple[int, Track]], extra: dict[str, tuple[int, Track]]) -> None:
+            for k, v in extra.items():
+                cur = base.get(k)
+                if cur is None or v[0] > cur[0]:
+                    base[k] = v
+
         it, dz = await asyncio.gather(itunes.search(q), deezer.search(q))
-        tracks = _dedupe(it + dz, limit=50)
+        scored = await _scored(it)
+        _merge(scored, await _scored(dz))
         # LRCLIB — сильный источник по русской и независимой сцене
-        if len(tracks) < 8:
+        if len(scored) < 8:
             try:
                 lrc = await lyrics.search_lyrics(q, limit=5)
-                tracks = _dedupe(
-                    tracks
-                    + [
-                        Track(title=i.get("trackName") or "", artist=i.get("artistName") or "", source="lrclib")
-                        for i in lrc
-                    ]
+                _merge(
+                    scored,
+                    await _scored(
+                        [
+                            Track(title=i.get("trackName") or "", artist=i.get("artistName") or "", source="lrclib")
+                            for i in lrc
+                        ],
+                        weight=25000,
+                    ),
                 )
             except Exception:
                 pass
         # YouTube-фолбэк: у части исполнителей треки есть только там
-        if len(tracks) < 3:
+        if len(scored) < 3:
             try:
                 from plugie.services import downloader
 
-                tracks = _dedupe(tracks + await downloader.search_youtube(q, n=6))
+                _merge(scored, await _scored(await downloader.search_youtube(q, n=6), weight=25000))
             except Exception:
                 pass
-        # Сначала — самое релевантное запросу, при равенстве — самое популярное
-        tracks.sort(key=lambda x: (_relevance(x.title, x.artist, q), -x.rank))
+        scores: dict[str, int] = {}
+        tracks = []
+        for k, (sc, tr) in scored.items():
+            tracks.append(tr)
+            scores[k] = sc
+        # Точное совпадение названия — всегда выше; внутри групп — по популярности
+        tracks.sort(
+            key=lambda x: (
+                0 if _relevance(x.title, x.artist, q) == 0 else 1,
+                -scores.get(x.key, 0),
+                _relevance(x.title, x.artist, q),
+            )
+        )
     elif mode == "artist":
         tracks = _dedupe(await itunes.search(q, attribute="artistTerm"))
     elif mode == "album":
