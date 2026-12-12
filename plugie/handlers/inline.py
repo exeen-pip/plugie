@@ -11,7 +11,7 @@ from aiogram.types import (
 
 from plugie import db
 from plugie.i18n import t
-from plugie.formatting import fmt_duration, track_card
+from plugie.formatting import esc, fmt_duration, track_card
 from plugie.keyboards import package_kb as track_kb
 from plugie.models import Track
 from plugie.services import cache as cch
@@ -75,11 +75,17 @@ async def inline_search(query: InlineQuery):
         # Если трек уже скачивали — отправляем сам аудиофайл, а не карточку
         cached_file_id = await db.get_audio_file(trk.key)
         if cached_file_id:
+            caption = f"<b>{trk.title[:80]}</b> — {trk.artist[:80]}"
+            # Если текст уже в кэше — отправляем его прямо с аудио (≤1024 символов)
+            lyr = await db.get_lyrics(trk.artist, trk.title)
+            if lyr and len(caption) + len(lyr) + 60 <= 1024:
+                cut = lyr if len(lyr) <= 900 else lyr[:900] + " …"
+                caption += f"\n<blockquote expandable>{esc(cut)}</blockquote>"
             results.append(
                 InlineQueryResultCachedAudio(
                     id=f"tr:{key}",
                     audio_file_id=cached_file_id,
-                    caption=f"<b>{trk.title[:80]}</b> — {trk.artist[:80]}",
+                    caption=caption,
                     parse_mode="HTML",
                 )
             )
@@ -95,7 +101,7 @@ async def inline_search(query: InlineQuery):
                 input_message_content=InputTextMessageContent(
                     message_text=text, parse_mode="HTML"
                 ),
-                reply_markup=track_kb(t),
+                reply_markup=track_kb(trk),
             )
         )
     next_offset = str(offset + 30) if len(tracks) > offset + 30 else ""

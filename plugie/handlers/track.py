@@ -122,9 +122,11 @@ async def deliver_track(
         lyrics_text = None
 
     caption = header
+    lyrics_in_caption = False
     if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
         cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
         caption = header + f"\n<blockquote expandable>{esc(cut)}</blockquote>"
+        lyrics_in_caption = True
 
     sent = await bot.send_audio(
         chat_id,
@@ -145,6 +147,18 @@ async def deliver_track(
     cch.message_track[(chat_id, sent.message_id)] = track.key
     while len(cch.message_track) > 5000:
         cch.message_track.pop(next(iter(cch.message_track)))
+
+    # Текст готов, но не влез в подпись (длинный) — отправляем следом разворачиваемой цитатой
+    if lyrics_text and not lyrics_in_caption:
+        full = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
+        try:
+            await bot.send_message(
+                chat_id,
+                f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                f"<blockquote expandable>{esc(full)}</blockquote>",
+            )
+        except Exception:
+            pass
 
     # Если текст не успел за 6 сек — дотянем и добавим в сообщение следом
     if not lyrics_text and lyrics_task and not lyrics_task.done():
