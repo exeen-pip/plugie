@@ -221,7 +221,7 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
     note = ""
     if mode == "title":
         it, dz = await asyncio.gather(itunes.search(q), deezer.search(q))
-        tracks = _dedupe(it + dz)
+        tracks = _dedupe(it + dz, limit=50)
         # LRCLIB — сильный источник по русской и независимой сцене
         if len(tracks) < 8:
             try:
@@ -243,8 +243,8 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
                 tracks = _dedupe(tracks + await downloader.search_youtube(q, n=6))
             except Exception:
                 pass
-        # Сначала — самое релевантное запросу
-        tracks.sort(key=lambda x: (_relevance(x.title, x.artist, q),))
+        # Сначала — самое релевантное запросу, при равенстве — самое популярное
+        tracks.sort(key=lambda x: (_relevance(x.title, x.artist, q), -x.rank))
     elif mode == "artist":
         tracks = _dedupe(await itunes.search(q, attribute="artistTerm"))
     elif mode == "album":

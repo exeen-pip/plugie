@@ -20,7 +20,11 @@ def has_ffmpeg() -> bool:
 
 def _search_queries(track) -> list[str]:
     base = f"{track.artist} {track.title}".strip()
-    return [f"ytsearch1:{base} audio", f"ytsearch1:{base}"]
+    queries = [f"ytsearch1:{base} audio", f"ytsearch1:{base}"]
+    # Последний шанс — только по названию (если артист в метаданных кривой)
+    if track.title and track.title.strip().lower() != base.lower():
+        queries.append(f"ytsearch1:{track.title}")
+    return queries
 
 
 async def search_youtube(q: str, n: int = 6) -> list[Track]:

@@ -40,6 +40,11 @@ LAST_LIMIT = 2000
 
 
 def remember_track(track) -> str:
+    # Принимаем и Track, и словарик (из БД) — раньше словарик ронял обработчики
+    if isinstance(track, dict):
+        from plugie.models import Track
+
+        track = Track.from_dict(track)
     key = track.key
     track_store[key] = track.to_dict()
     track_store.move_to_end(key)
