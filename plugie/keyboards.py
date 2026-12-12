@@ -96,6 +96,15 @@ def package_kb(track: Track, fav: bool = False, qh: str = "", page: int = 0) -> 
     return kb.as_markup()
 
 
+def song_kb(key: str) -> InlineKeyboardMarkup:
+    """Ненавязчивые символы на аудио: ♥ избранное, ＋ в плейлист."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="♥", callback_data=f"tr:{key}:fav::0")
+    kb.button(text="＋", callback_data=f"tr:{key}:topl::0")
+    kb.adjust(2)
+    return kb.as_markup()
+
+
 def album_tracks_kb(source: str, cid: str, keys: list[str], page: int = 0) -> InlineKeyboardMarkup:
     per = config.RESULTS_PER_PAGE
     total_pages = max(1, (len(keys) + per - 1) // per)

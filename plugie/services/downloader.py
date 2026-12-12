@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 from plugie import config
+from plugie.models import Track
 
 
 def _ytdlp_cmd() -> list[str]:
@@ -22,6 +23,48 @@ def _search_queries(track) -> list[str]:
     return [f"ytsearch1:{base} audio", f"ytsearch1:{base}"]
 
 
+async def search_youtube(q: str, n: int = 6) -> list[Track]:
+    """Метаданные с YouTube через yt-dlp (flat) — фолбэк, когда стационарные API пусты."""
+    cmd = _ytdlp_cmd() + [
+        "--flat-playlist", "--no-warnings", "--no-progress",
+        "--print", "%(id)s\t%(title)s\t%(channel)s\t%(duration)s",
+        f"ytsearch{n}:{q}",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=45)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return []
+    tracks = []
+    for line in out.decode(errors="replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2 or not parts[0]:
+            continue
+        dur = 0
+        if len(parts) > 3 and parts[3].strip().isdigit():
+            dur = int(parts[3].strip())
+        title = parts[1].strip()[:120]
+        artist = parts[2].strip() if len(parts) > 2 and parts[2].strip() else "YouTube"
+        # YouTube-заголовки часто вида "ИСПОЛНИТЕЛЬ - Название" — убираем дубль исполнителя
+        if " - " in title:
+            left, right = title.split(" - ", 1)
+            if left.strip().lower() == artist.lower():
+                title = right.strip()[:120]
+        tracks.append(
+            Track(
+                title=title,
+                artist=artist,
+                duration=dur,
+                source="youtube",
+                source_id=parts[0].strip(),
+            )
+        )
+    return tracks
+
+
 async def download(track) -> Path:
     from plugie.services.cache import cached_audio
 
@@ -30,6 +73,11 @@ async def download(track) -> Path:
         return existing
 
     out_base = config.AUDIO_DIR / track.key
+    # Прямая ссылка для треков, найденных на YouTube — без повторного поиска, быстрее
+    if track.source == "youtube" and track.source_id:
+        sources = [f"https://www.youtube.com/watch?v={track.source_id}"]
+    else:
+        sources = _search_queries(track)
     base_cmd = _ytdlp_cmd() + [
         # Без перекодирования в mp3 — экономит 5-20 секунд, m4a играет в Telegram как надо
         "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
@@ -39,7 +87,7 @@ async def download(track) -> Path:
         base_cmd += ["--embed-metadata"]
 
     last_err = "источник не ответил"
-    for source in _search_queries(track):
+    for source in sources:
         cmd = base_cmd + [
             "-o", f"{out_base}.%(ext)s",
             "--print", "after_move:filepath",

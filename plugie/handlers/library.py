@@ -26,7 +26,8 @@ class PlaylistStates(StatesGroup):
 
 
 async def _send_track_list(call: CallbackQuery, title: str, track_dicts: list[dict], qh: str) -> None:
-    keys = [cch.remember_track(t) for t in track_dicts]
+    tracks = [Track.from_dict(d) if isinstance(d, dict) else d for d in track_dicts]
+    keys = [cch.remember_track(tr) for tr in tracks]
     lines = [f"<b>{title}</b>", f"<i>{len(keys)} шт.</i>", ""]
     if call.message and call.message.chat:
         cch.last_results[call.message.chat.id] = (qh, keys, 0, "title")

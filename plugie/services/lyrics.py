@@ -33,6 +33,12 @@ async def fetch_lyrics(artist: str, title: str, db_lookup=None, db_save=None) ->
             text = text or (results[0].get("plainLyrics") if results else None)
         except OfflineError:
             pass
+    if not text:
+        try:
+            results = await get_json(f"{API}/search", {"q": f"{artist} {title}".strip()})
+            text = results[0].get("plainLyrics") if results else None
+        except OfflineError:
+            pass
     if text and db_save:
         await db_save(artist, title, text)
     if text and len(text) > config.MAX_LYRICS_LEN + 1200:

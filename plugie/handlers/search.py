@@ -167,6 +167,20 @@ def _dedupe(tracks: list[Track], limit: int = 25) -> list[Track]:
     return out[:limit]
 
 
+def _relevance(title: str, artist: str, q: str) -> int:
+    """0 — точное совпадение названия, 4 — совпадения нет вовсе."""
+    tl, ql = (title or "").lower(), q.lower()
+    if tl == ql:
+        return 0
+    if ql and tl.startswith(ql):
+        return 1
+    if ql and ql in tl:
+        return 2
+    if ql and ql in f"{artist} {title}".lower():
+        return 3
+    return 4
+
+
 def _parse_years(q: str) -> tuple[list[str], str]:
     years = re.findall(r"(?:19|20)\d{2}", q)
     words = re.sub(r"(?:19|20)\d{2}", " ", q)
@@ -208,6 +222,29 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
     if mode == "title":
         it, dz = await asyncio.gather(itunes.search(q), deezer.search(q))
         tracks = _dedupe(it + dz)
+        # LRCLIB — сильный источник по русской и независимой сцене
+        if len(tracks) < 8:
+            try:
+                lrc = await lyrics.search_lyrics(q, limit=5)
+                tracks = _dedupe(
+                    tracks
+                    + [
+                        Track(title=i.get("trackName") or "", artist=i.get("artistName") or "", source="lrclib")
+                        for i in lrc
+                    ]
+                )
+            except Exception:
+                pass
+        # YouTube-фолбэк: у части исполнителей треки есть только там
+        if len(tracks) < 3:
+            try:
+                from plugie.services import downloader
+
+                tracks = _dedupe(tracks + await downloader.search_youtube(q, n=6))
+            except Exception:
+                pass
+        # Сначала — самое релевантное запросу
+        tracks.sort(key=lambda x: (_relevance(x.title, x.artist, q),))
     elif mode == "artist":
         tracks = _dedupe(await itunes.search(q, attribute="artistTerm"))
     elif mode == "album":

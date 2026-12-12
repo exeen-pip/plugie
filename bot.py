@@ -85,7 +85,7 @@ async def main() -> None:
             ]
         )
         logger.info("Plugie запущен как @%s", me.username)
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         scheduler.shutdown(wait=False)
         await http.close()

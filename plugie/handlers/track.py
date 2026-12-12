@@ -1,13 +1,13 @@
 import asyncio
 
-from aiogram import F, Router
-from aiogram.types import CallbackQuery, FSInputFile, Message
+from aiogram import Bot, F, Router
+from aiogram.types import CallbackQuery, FSInputFile, Message, MessageReactionUpdated
 
 from plugie import config
 from plugie import db
 from plugie.formatting import esc
 from plugie.i18n import t
-from plugie.keyboards import album_tracks_kb, playlist_pick_kb
+from plugie.keyboards import album_tracks_kb, playlist_pick_kb, song_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import downloader, itunes, lyrics
@@ -112,13 +112,28 @@ async def deliver_track(
             cover = None
 
     header = short_caption(track)
+
+    # Текст качается параллельно с песней — к этому моменту он обычно уже готов.
+    # Ждём до 6 сек, чтобы отправить файл СРАЗУ С текстом.
+    lyrics_text = None
+    try:
+        lyrics_text = await asyncio.wait_for(asyncio.shield(lyrics_task), timeout=6)
+    except Exception:
+        lyrics_text = None
+
+    caption = header
+    if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
+        cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
+        caption = header + f"\n<blockquote expandable>{esc(cut)}</blockquote>"
+
     sent = await bot.send_audio(
         chat_id,
         FSInputFile(path),
         title=track.title[:60] or path.stem[:60],
         performer=track.artist[:60] or "Plugie",
-        caption=header,
+        caption=caption,
         thumbnail=FSInputFile(cover) if cover else None,
+        reply_markup=song_kb(track.key),
     )
     try:
         file_id = sent.audio.file_id
@@ -127,30 +142,38 @@ async def deliver_track(
     except Exception:
         pass
     cch.last_track[chat_id] = (track.key, track.to_dict())
+    cch.message_track[(chat_id, sent.message_id)] = track.key
+    while len(cch.message_track) > 5000:
+        cch.message_track.pop(next(iter(cch.message_track)))
 
-    # Текст дотягиваем в то же сообщение (файл уже уехал — не ждём его)
-    lyrics_text = None
-    try:
-        lyrics_text = await lyrics_task
-    except Exception:
-        lyrics_text = None
-
-    if lyrics_text:
-        cut = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
-        if len(header) + len(cut) + 60 <= 1024:
-            short_cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
+    # Если текст не успел за 6 сек — дотянем и добавим в сообщение следом
+    if not lyrics_text and lyrics_task and not lyrics_task.done():
+        async def _late_lyrics() -> None:
             try:
-                await bot.edit_message_caption(
-                    chat_id=chat_id,
-                    message_id=sent.message_id,
-                    caption=header + f"\n<blockquote expandable>{esc(short_cut)}</blockquote>",
-                )
+                lt = await asyncio.wait_for(lyrics_task, timeout=30)
             except Exception:
-                await bot.send_message(
-                    chat_id,
-                    f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
-                    f"<blockquote expandable>{esc(cut)}</blockquote>",
-                )
+                return
+            if not lt:
+                return
+            full = lt if len(lt) <= 3500 else lt[:3500] + " …"
+            if len(header) + len(full) + 60 <= 1024:
+                cut = lt if len(lt) <= 900 else lt[:900] + " …"
+                try:
+                    await bot.edit_message_caption(
+                        chat_id=chat_id,
+                        message_id=sent.message_id,
+                        caption=header + f"\n<blockquote expandable>{esc(cut)}</blockquote>",
+                    )
+                    return
+                except Exception:
+                    pass
+            await bot.send_message(
+                chat_id,
+                f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                f"<blockquote expandable>{esc(full)}</blockquote>",
+            )
+
+        asyncio.create_task(_late_lyrics())
 
     if status:
         try:
@@ -305,6 +328,44 @@ async def pick_playlist(call: CallbackQuery, track: Track, qh: str, page: int) -
         f"➕ В какой плейлист добавить «{esc(track.title)}»?",
         reply_markup=playlist_pick_kb(names, track.key, qh, page),
     )
+
+
+FAV_EMOJI = {"❤", "❤️", "♥", "🥰", "😍"}
+PLAYLIST_EMOJI = {"🔥", "💯", "👌"}
+
+
+@router.message_reaction()
+async def on_reaction(reaction: MessageReactionUpdated, bot: Bot):
+    """Реакция на песню: ❤ — в избранное, 🔥 — в плейлист. Без сообщений и кнопок."""
+    emojis = {getattr(r, "emoji", "") for r in (reaction.new_reaction or [])}
+    key = cch.message_track.get((reaction.chat.id, reaction.message_id))
+    if not key or not (emojis & (FAV_EMOJI | PLAYLIST_EMOJI)):
+        return
+    track = cch.get_track(key)
+    if not track:
+        return
+    user_id = reaction.user.id if reaction.user else 0
+    if not user_id:
+        return
+    if emojis & FAV_EMOJI and not await db.is_favorite(user_id, key):
+        await db.add_favorite(user_id, key, track.to_dict())
+    elif emojis & PLAYLIST_EMOJI:
+        names = await db.playlist_list(user_id)
+        if len(names) == 1:
+            await db.playlist_add_track(user_id, names[0], key, track.to_dict())
+        elif names:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text=f"➕ {n[:28]}", callback_data=f"pl:add:{n[:24]}:{key}:0:0")]
+                    for n in names
+                ]
+            )
+            try:
+                await bot.send_message(reaction.chat.id, f"➕ «{esc(track.title)}» →", reply_markup=kb)
+            except Exception:
+                pass
 
 
 @router.callback_query(F.data.startswith("albpg:"))
