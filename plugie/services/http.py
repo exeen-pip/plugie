@@ -8,9 +8,6 @@ def session() -> aiohttp.ClientSession:
     if _session is None or _session.closed:
         _session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=15),
-            # trust_env: на бесплатном PythonAnywhere весь интернет идёт через их прокси —
-            # aiohttp должен подхватывать адрес прокси из переменных окружения
-            trust_env=True,
             headers={
                 "User-Agent": "PlugieBot/1.0 (Telegram music bot; lrclib compliant)",
             },
