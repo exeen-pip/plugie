@@ -10,7 +10,7 @@ from plugie.i18n import t
 from plugie.keyboards import album_tracks_kb, playlist_pick_kb, song_kb
 from plugie.models import Track
 from plugie.services import cache as cch
-from plugie.services import downloader, itunes, lyrics
+from plugie.services import deezer, downloader, itunes, lyrics
 from plugie.services.cache import fetch_cover
 from plugie.services.http import OfflineError, session as http_session
 
@@ -211,6 +211,97 @@ async def deliver_track(
     await db.add_history(user_id, track.key, track.to_dict())
 
 
+async def send_song_with_lyrics(
+    bot, chat_id: int, track: Track, path, cover, lyrics_text: str | None,
+) -> None:
+    """Единая отправка песни: подпись + текст (в подписи или следом цитатой) + ♥ ＋."""
+    header = short_caption(track)
+    caption = header
+    if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
+        cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
+        caption = header + f"\n<blockquote expandable>{esc(cut)}</blockquote>"
+    sent = None
+    try:
+        sent = await bot.send_audio(
+            chat_id,
+            FSInputFile(path),
+            title=track.title[:60] or path.stem[:60],
+            performer=track.artist[:60] or "Plugie",
+            caption=caption,
+            thumbnail=FSInputFile(cover) if cover else None,
+            reply_markup=song_kb(track.key),
+        )
+    except Exception:
+        try:
+            sent = await bot.send_audio(chat_id, FSInputFile(path), title=track.title[:60] or path.stem[:60])
+        except Exception:
+            return
+    try:
+        file_id = sent.audio.file_id
+        if file_id:
+            await db.save_audio_file(track.key, file_id)
+    except Exception:
+        pass
+    cch.message_track[(chat_id, sent.message_id)] = track.key
+    while len(cch.message_track) > 5000:
+        cch.message_track.pop(next(iter(cch.message_track)))
+    # Длинный текст не влез в подпись — отправляем следом разворачиваемой цитатой
+    if lyrics_text and len(header) + len(lyrics_text) + 60 > 1024:
+        full = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
+        try:
+            await bot.send_message(
+                chat_id,
+                f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                f"<blockquote expandable>{esc(full)}</blockquote>",
+            )
+        except Exception:
+            pass
+
+
+def _schedule_late_lyrics(bot, chat_id: int, track: Track, lyrics_task) -> None:
+    """Текст ещё грузится — дошлём следом, когда придёт (не блокируя очередь)."""
+
+    async def _late() -> None:
+        try:
+            lt = await asyncio.wait_for(lyrics_task, timeout=25)
+        except Exception:
+            return
+        if not lt:
+            return
+        full = lt if len(lt) <= 3500 else lt[:3500] + " …"
+        try:
+            await bot.send_message(
+                chat_id,
+                f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                f"<blockquote expandable>{esc(full)}</blockquote>",
+            )
+        except Exception:
+            pass
+
+    asyncio.create_task(_late())
+
+
+async def _cover_for(track: Track):
+    """Обложка: из метаданных, а для мета-треков (Spotify и др.) — быстрый поиск artwork."""
+    if track.artwork:
+        return await fetch_cover(http_session(), track.thumbnail_small())
+    try:
+        res = await itunes.search(f"{track.artist} {track.title}".strip(), limit=1)
+        if res and res[0].artwork:
+            track.artwork = res[0].artwork
+            return await fetch_cover(http_session(), track.thumbnail_small())
+    except Exception:
+        pass
+    try:
+        res = await deezer.search(f"{track.artist} {track.title}".strip(), limit=1)
+        if res and res[0].artwork:
+            track.artwork = res[0].artwork
+            return await fetch_cover(http_session(), track.thumbnail_small())
+    except Exception:
+        pass
+    return None
+
+
 async def batch_download_tracks(
     bot, chat_id: int, user_id: int, tracks: list[Track],
     label: str = "Плейлист", status: Message | None = None,
@@ -221,20 +312,31 @@ async def batch_download_tracks(
         status = await bot.send_message(chat_id, f"⌁ {esc(label)} · {len(tracks)} треков — качаю…")
     done = failed = 0
     for track in tracks:
+        dl_task = asyncio.create_task(downloader.download(track))
+        lyrics_task = asyncio.create_task(get_lyrics_cached(track))
+        cover_task = asyncio.create_task(_cover_for(track))
         try:
-            path = await downloader.download(track)
+            path = await dl_task
         except Exception:
+            lyrics_task.cancel()
+            cover_task.cancel()
             failed += 1
             continue
+        cover = None
         try:
-            await bot.send_audio(
-                chat_id, FSInputFile(path), title=track.title[:60] or None, performer=track.artist[:60] or None
-            )
+            cover = await asyncio.wait_for(cover_task, timeout=8)
         except Exception:
-            try:
-                await bot.send_audio(chat_id, FSInputFile(path), title=track.title[:60] or None)
-            except Exception:
-                pass
+            cover = None
+        lyrics_text = None
+        try:
+            lyrics_text = await asyncio.wait_for(asyncio.shield(lyrics_task), timeout=5)
+        except Exception:
+            lyrics_text = None
+        await send_song_with_lyrics(bot, chat_id, track, path, cover, lyrics_text)
+        if not lyrics_text and lyrics_task and not lyrics_task.done():
+            _schedule_late_lyrics(bot, chat_id, track, lyrics_task)
+        else:
+            lyrics_task.cancel()
         done += 1
         await db.add_history(user_id, track.key, track.to_dict())
         filled = round(10 * done / len(tracks))
@@ -453,29 +555,31 @@ async def download_album(call: CallbackQuery, album: Track, tracks: list[Track])
     )
     done = failed = 0
     for track in tracks:
+        dl_task = asyncio.create_task(downloader.download(track))
+        lyrics_task = asyncio.create_task(get_lyrics_cached(track))
         try:
-            path = await downloader.download(track)
+            path = await dl_task
         except Exception:
+            lyrics_task.cancel()
             failed += 1
             continue
-        done += 1
         cover = None
         if track.artwork:
             try:
                 cover = await fetch_cover(http_session(), track.thumbnail_small())
             except Exception:
                 pass
+        lyrics_text = None
         try:
-            await call.bot.send_audio(
-                call.message.chat.id,
-                FSInputFile(path),
-                title=track.title[:60],
-                performer=track.artist[:60],
-                caption=short_caption(track, False),
-                thumbnail=FSInputFile(cover) if cover else None,
-            )
+            lyrics_text = await asyncio.wait_for(asyncio.shield(lyrics_task), timeout=5)
         except Exception:
-            await call.bot.send_audio(call.message.chat.id, FSInputFile(path), title=track.title[:60])
+            lyrics_text = None
+        await send_song_with_lyrics(call.bot, call.message.chat.id, track, path, cover, lyrics_text)
+        if not lyrics_text and lyrics_task and not lyrics_task.done():
+            _schedule_late_lyrics(call.bot, call.message.chat.id, track, lyrics_task)
+        else:
+            lyrics_task.cancel()
+        done += 1
         await db.add_history(call.from_user.id, track.key, track.to_dict())
         if done % 3 == 0 or done == len(tracks):
             try:

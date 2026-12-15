@@ -1,4 +1,5 @@
 import asyncio
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -157,11 +158,22 @@ async def download_url(url: str, name_hint: str = "link") -> Path:
 async def download_url_many(url: str, name_hint: str, on_file=None) -> list[Path]:
     dest = config.AUDIO_DIR / name_hint
     dest.mkdir(parents=True, exist_ok=True)
+    # Ссылка на одно видео (watch?v=… или youtu.be/…) — качаем только его,
+    # даже если в URL прицепился &list=…: иначе yt-dlp тянет весь плейлист
+    low = url.lower()
+    if "youtu.be/" in low:
+        single_video = "/playlist" not in low
+    elif "youtube.com/watch" in low:
+        single_video = bool(re.search(r"[?&]v=", low))
+    else:
+        single_video = False
+    template = "%(title)s.%(ext)s" if single_video else "%(playlist_index)03d - %(title)s.%(ext)s"
     cmd = _ytdlp_cmd() + [
         "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
-        "--yes-playlist", "--no-warnings", "--no-progress", "-N", "4",
+        "--no-playlist" if single_video else "--yes-playlist",
+        "--no-warnings", "--no-progress", "-N", "4",
         "--no-playlist-reverse",
-        "-o", str(dest / "%(playlist_index)03d - %(title)s.%(ext)s"),
+        "-o", str(dest / template),
         "--print", "after_move:filepath",
         url,
     ]
@@ -183,6 +195,8 @@ async def download_url_many(url: str, name_hint: str, on_file=None) -> list[Path
         if not name:
             continue
         candidate = Path(name)
+        if candidate in paths:
+            continue
         if candidate.exists() and candidate.stat().st_size > 10_000:
             paths.append(candidate)
             if on_file:

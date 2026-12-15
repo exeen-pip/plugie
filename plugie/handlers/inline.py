@@ -17,10 +17,38 @@ from plugie.formatting import esc, fmt_duration, track_card
 from plugie.keyboards import package_kb as track_kb, song_kb
 from plugie.models import Track
 from plugie.services import cache as cch
-from plugie.services import deezer, itunes, lyrics
+from plugie.services import deezer, downloader, itunes, lyrics
+from plugie.services.cache import cached_audio
 from plugie.services.http import OfflineError
 
 router = Router(name="inline")
+
+# Прогрев: задачи фоновой загрузки треков, начатые ещё до тапа пользователя
+_warming: dict[str, asyncio.Task] = {}
+
+
+def _start_warm(track: Track) -> None:
+    """Качаем трек в фоне ЗАРАНЕЕ (пока пользователь смотрит на результаты) —
+    тогда выбор карточки превращается в песню почти мгновенно. Так делают все
+    «аурные» боты: inline-карточка заменяется аудио через editMessageMedia,
+    а скорость даёт именно предзагрузка."""
+    key = track.key
+    if key in _warming:
+        return
+
+    async def _run() -> None:
+        try:
+            await downloader.download(track)
+            # Текст подтянем туда же — подпись будет готова к моменту выбора
+            from plugie.handlers.track import get_lyrics_cached
+
+            await get_lyrics_cached(track)
+        except Exception:
+            pass
+        finally:
+            _warming.pop(key, None)
+
+    _warming[key] = asyncio.create_task(_run())
 
 MODE_PREFIXES = {
     "artist:": "artist",
@@ -71,6 +99,7 @@ async def inline_search(query: InlineQuery):
         return
 
     results = []
+    uncached: list[Track] = []
 
     for trk in tracks[offset:offset + 30]:
         key = cch.remember_track(trk)
@@ -92,6 +121,7 @@ async def inline_search(query: InlineQuery):
                 )
             )
             continue
+        uncached.append(trk)
         cached_lyrics = await db.get_lyrics(trk.artist, trk.title)
         text = track_card(trk, lyrics=cached_lyrics, note=t(lang, "inline_note"))
         results.append(
@@ -113,6 +143,9 @@ async def inline_search(query: InlineQuery):
         is_personal=True,
         next_offset=next_offset,
     )
+    # Пока пользователь выбирает — топ-3 уже качаются в фоне (секрет «мгновенного» инлайна)
+    for trk in uncached[:3]:
+        _start_warm(trk)
 
 
 async def _search(mode: str, term: str) -> list[Track]:
@@ -150,26 +183,31 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
     if not imid:
         return
 
-    from plugie.services import downloader
-
-    try:
-        await bot.edit_message_text(
-            f"⏳ <b>{esc(track.title)}</b> — скачиваю…", inline_message_id=imid, parse_mode="HTML"
-        )
-    except Exception:
-        pass
-    try:
-        path = await downloader.download(track)
-    except Exception as exc:
+    # Файл мог догрузиться в фоне (прогрев) — тогда превращаем карточку сразу, без «⏳»
+    path = cached_audio(key)
+    if path is None:
         try:
             await bot.edit_message_text(
-                f"⚠ Не удалось скачать <b>{esc(track.title)}</b>: {esc(str(exc))}",
-                inline_message_id=imid,
-                parse_mode="HTML",
+                f"⏳ <b>{esc(track.title)}</b> — скачиваю…", inline_message_id=imid, parse_mode="HTML"
             )
         except Exception:
             pass
-        return
+        warm = _warming.pop(key, None)
+        try:
+            if warm is not None:
+                path = await warm
+            if path is None:
+                path = await downloader.download(track)
+        except Exception as exc:
+            try:
+                await bot.edit_message_text(
+                    f"⚠ Не удалось скачать <b>{esc(track.title)}</b>: {esc(str(exc))}",
+                    inline_message_id=imid,
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return
     caption = f"<b>{esc(track.title)}</b> — {esc(track.artist)}"
     lyr = None
     try:

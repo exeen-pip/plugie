@@ -389,13 +389,20 @@ async def handle_link(status: Message, url: str) -> None:
     hint = hashlib.sha1(url.encode()).hexdigest()[:12]
     done_count = 0
 
+    def _names(path) -> tuple[str, str]:
+        # Файлы из плейлистов приходят как «001 - Исполнитель - Название» — причёсываем
+        stem = re.sub(r"^\d+\s*-\s*", "", path.stem).strip()
+        if " - " in stem:
+            artist, title = stem.split(" - ", 1)
+            return (title.strip() or stem)[:60], (artist.strip() or "Plugie")[:60]
+        return stem[:60], "Plugie"
+
     async def on_file(count: int, path) -> None:
         nonlocal done_count
         done_count = count
+        title, performer = _names(path)
         try:
-            await status.bot.send_audio(
-                chat_id, FSInputFile(path), title=path.stem[:60], performer="Plugie"
-            )
+            await status.bot.send_audio(chat_id, FSInputFile(path), title=title, performer=performer)
         except Exception:
             pass
         try:
@@ -415,13 +422,8 @@ async def handle_link(status: Message, url: str) -> None:
     if not paths:
         await status.edit_text("∅ По ссылке не нашлось аудио.")
         return
-    if len(paths) == 1:
-        try:
-            await status.bot.send_audio(
-                chat_id, FSInputFile(paths[0]), title=paths[0].stem[:60], performer="Plugie"
-            )
-        except Exception:
-            await status.bot.send_audio(chat_id, FSInputFile(paths[0]), title=paths[0].stem[:60])
+    # Все файлы уже отправлены в on_file — здесь только убираем статусное сообщение
+    # (раньше одиночный файл отправлялся здесь второй раз)
     await status.delete()
 
 
