@@ -125,8 +125,56 @@ async def add_last_to_favorites(message: Message) -> None:
     await message.answer(t(lang, "fav_added"))
 
 
+_bot_username: str | None = None
+
+
+async def _mention_is_bot(message: Message, bot: Bot) -> tuple[bool, str]:
+    """Проверяем, начинается ли текст с упоминания нашего бота (@plugie ...).
+    Username кэшируем — лишний запрос к Telegram на каждое сообщение не нужен."""
+    global _bot_username
+    text = (message.text or "").strip()
+    if not text.startswith("@"):
+        return False, ""
+    if _bot_username is None:
+        me = await bot.get_me()
+        _bot_username = (me.username or "").lower()
+    mention, _, rest = text.partition(" ")
+    if mention.lstrip("@").lower() == _bot_username:
+        return True, rest.strip()
+    return False, ""
+
+
+async def mention_search(message: Message, bot: Bot, query: str) -> None:
+    """@plugie запрос в чате: ищем и отправляем песню СЮДА, в этот чат.
+
+    Inline-режим Telegram не даёт боту chat_id инлайн-сообщения, поэтому
+    перехватываем само текстовое сообщение с упоминанием — в нём chat_id
+    известен, и песня уходит в чат собеседнику, а не в личку."""
+    lang = await db.user_lang(message.from_user.id)
+    if not query:
+        await message.answer(t(lang, "mention_hint"))
+        return
+    try:
+        it, dz = await asyncio.gather(itunes.search(query), deezer.search(query))
+    except Exception:
+        it, dz = [], []
+    tracks = _dedupe(it + dz)
+    if not tracks:
+        await message.answer(t(lang, "not_found"))
+        return
+    track = tracks[0]
+    status = await message.answer(t(lang, "preparing", label=f"<b>{esc(track.label)}</b>"))
+    from plugie.handlers.track import deliver_track
+
+    asyncio.create_task(deliver_track(bot, message.chat.id, message.from_user.id, track, status))
+
+
 @router.message(F.text & ~F.text.startswith("/"))
 async def search_fallback(message: Message, bot: Bot):
+    is_mention, query = await _mention_is_bot(message, bot)
+    if is_mention:
+        await mention_search(message, bot, query)
+        return
     if message.chat.type in ("group", "supergroup"):
         from plugie.handlers import group as group_handlers
 

@@ -52,6 +52,7 @@ TEXTS = {
         "sent_ok": "✓ Отправлено: <b>{label}</b>",
         "inline_note": "⬇ Кнопка «Скачать» — пришлю песню в личные сообщения бота.",
         "not_found": "∅ Ничего не нашлось.\nПопробуй изменить запрос или способ поиска.",
+        "mention_hint": "Напиши, какую песню найти: <code>@plugie название песни</code>",
         "offline_text": (
             "⌁ <b>Нет доступа к сети.</b>\n\n"
             "Но у Plugie всё ещё есть:\n"
@@ -80,7 +81,7 @@ TEXTS = {
             "◇ Кинь <b>ссылку</b> (YouTube, Spotify, VK, TikTok…) — скачаю трек или весь плейлист\n"
             "◇ Пиши <b>фразами</b>: «рандом», «чарты», «избранное», «история», «плейлисты»\n"
             "◇ После скачивания: «<b>в плейлист имя</b>» или «<b>в избранное</b>» — добавит последний трек\n"
-            "◇ В любом чате: <code>@plugie запрос</code> — выбери песню\n"
+            "◇ Напиши в чате <code>@plugie запрос</code> — песня придёт СЮДА, в этот чат\n"
             "◇ В своей группе: <code>/musicgroup on</code> — кидай аудио, а текст предлагай ответом\n"
             "  на сообщение бота: включу голосование ✓/✗, по итогу оставлю или удалю сообщение\n\n"
             "<i>Полный список фраз: /commands</i>"
@@ -233,6 +234,7 @@ TEXTS = {
         "sent_ok": "✓ Sent: <b>{label}</b>",
         "inline_note": "⬇ The «Download» button sends the track to your bot private chat.",
         "not_found": "∅ Nothing found.\nTry a different query or search mode.",
+        "mention_hint": "Type what song to find: <code>@plugie song name</code>",
         "offline_text": (
             "⌁ <b>No network access.</b>\n\n"
             "Plugie still has:\n"
@@ -261,7 +263,7 @@ TEXTS = {
             "◇ Drop a <b>link</b> (YouTube, Spotify, VK, TikTok…) — I'll grab the track or whole playlist\n"
             "◇ Talk <b>naturally</b>: \"random\", \"charts\", \"favorites\", \"history\", \"playlists\"\n"
             "◇ After a download: \"<b>to playlist name</b>\" or \"<b>to favorites</b>\" adds the last track\n"
-            "◇ In any chat: <code>@plugie query</code> — pick a song\n"
+            "◇ Type <code>@plugie query</code> in a chat — the song arrives HERE, in that chat\n"
             "◇ In your group: <code>/musicgroup on</code> — drop audio, or suggest text as a reply\n"
             "  to a bot message: I start a ✓/✗ vote and keep or delete the message by the result\n\n"
             "<i>Full phrase list: /commands</i>"
