@@ -364,3 +364,11 @@ async def group_vote_finalize(vote_id: int, status: str) -> None:
         (status, vote_id),
     )
     await _db.commit()
+
+
+async def group_vote_update_payload(vote_id: int, payload: dict) -> None:
+    await _db.execute(
+        "UPDATE group_votes SET track_data=? WHERE id=?",
+        (json.dumps(payload, ensure_ascii=False), vote_id),
+    )
+    await _db.commit()

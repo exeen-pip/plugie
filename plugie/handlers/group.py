@@ -60,27 +60,46 @@ def _payload(vote: dict) -> dict:
         return {}
 
 
+def _items(vote: dict) -> list[dict]:
+    """Сообщения, связанные с голосованием: первое — главное (с кнопками),
+    остальные (например, отдельный текст песни) связаны с ним."""
+    data = _payload(vote)
+    items = data.get("items")
+    if isinstance(items, list) and items:
+        return items
+    # Совместимость со старой записью: одно сообщение, его id в vote["message_id"]
+    return [{
+        "kind": data.get("kind", "audio"),
+        "message_id": vote["message_id"],
+        "content": data.get("content", "") or "",
+    }]
+
+
 async def _render_vote(bot: Bot, vote: dict) -> None:
-    """Обновляем подпись и кнопки с живым счётом, исходный текст сохраняем."""
+    """Обновляем подпись главного сообщения и кнопки с живым счётом."""
+    items = _items(vote)
+    if not items:
+        return
+    main = items[0]
     settings = await db.get_group_settings(vote["chat_id"])
     yes, no = await db.group_vote_counts(vote["id"])
     total = await _total_members(vote["chat_id"])
     need = _needed_yes(settings["quorum_mode"], total)
     lang = await db.user_lang(vote["chat_id"])
     status = t(lang, "grp_vote_caption", yes=yes, no=no, need=need)
-    original = _payload(vote).get("content", "") or ""
-    text = (original + "\n" + status) if original else status
+    content = main.get("content", "") or ""
+    text = (content + "\n" + status) if content else status
     if len(text) > 1024:
         text = text[:1020] + " …"
     try:
-        if _payload(vote).get("kind") == "text":
+        if main.get("kind") == "text":
             await bot.edit_message_text(
-                text=text, chat_id=vote["chat_id"], message_id=vote["message_id"],
+                text=text, chat_id=vote["chat_id"], message_id=main["message_id"],
                 reply_markup=group_vote_kb(yes, no),
             )
         else:
             await bot.edit_message_caption(
-                chat_id=vote["chat_id"], message_id=vote["message_id"],
+                chat_id=vote["chat_id"], message_id=main["message_id"],
                 caption=text, reply_markup=group_vote_kb(yes, no),
             )
     except Exception as exc:
@@ -88,21 +107,26 @@ async def _render_vote(bot: Bot, vote: dict) -> None:
 
 
 async def _accept_vote(bot: Bot, vote: dict) -> None:
-    """Кворум сошёлся — сообщение остаётся в чате без кнопок."""
+    """Кворум за оставление: убираем кнопки с главного сообщения,
+    аудио и связанный текст остаются в чате."""
+    items = _items(vote)
     lang = await db.user_lang(vote["chat_id"])
     note = t(lang, "grp_vote_accepted")
-    original = _payload(vote).get("content", "") or ""
-    text = (original + "\n" + note) if original else note
     await db.group_vote_finalize(vote["id"], "accepted")
+    if not items:
+        return
+    main = items[0]
+    content = main.get("content", "") or ""
+    text = (content + "\n" + note) if content else note
     try:
-        if _payload(vote).get("kind") == "text":
+        if main.get("kind") == "text":
             await bot.edit_message_text(
-                text=text, chat_id=vote["chat_id"], message_id=vote["message_id"],
+                text=text, chat_id=vote["chat_id"], message_id=main["message_id"],
                 reply_markup=None,
             )
         else:
             await bot.edit_message_caption(
-                chat_id=vote["chat_id"], message_id=vote["message_id"],
+                chat_id=vote["chat_id"], message_id=main["message_id"],
                 caption=text, reply_markup=None,
             )
     except Exception as exc:
@@ -110,16 +134,19 @@ async def _accept_vote(bot: Bot, vote: dict) -> None:
 
 
 async def _reject_vote(bot: Bot, vote: dict) -> None:
-    """Кворума нет — удаляем сообщение из чата."""
+    """Кворум за удаление (или срок истёк): удаляем ВСЕ связанные сообщения —
+    и песню, и текст."""
     await db.group_vote_finalize(vote["id"], "rejected")
-    try:
-        await bot.delete_message(vote["chat_id"], vote["message_id"])
-    except Exception as exc:
-        logger.warning("group vote delete failed for %s: %s", vote["id"], exc)
+    for item in _items(vote):
+        try:
+            await bot.delete_message(vote["chat_id"], item["message_id"])
+        except Exception as exc:
+            logger.warning("group vote delete failed for %s item %s: %s",
+                           vote["id"], item.get("message_id"), exc)
 
 
 def _schedule_finalize(bot: Bot, vote: dict) -> None:
-    """Через 10 секунд тишины проверяем кворум: сошёлся — сообщение остаётся."""
+    """Через 10 секунд тишины проверяем кворум."""
     old = _finalize_tasks.pop(vote["id"], None)
     if old:
         old.cancel()
@@ -149,8 +176,7 @@ def _schedule_finalize(bot: Bot, vote: dict) -> None:
 
 
 async def group_votes_maintenance(bot: Bot) -> None:
-    """Раз в час: истёкшие голосования (остаётся при кворуме, иначе удаляется)
-    и страховка после перезапуска бота."""
+    """Раз в час: истёкшие голосования и страховка после перезапуска бота."""
     now = int(time.time())
     for vote in await db.group_votes_open():
         try:
@@ -169,8 +195,37 @@ async def group_votes_maintenance(bot: Bot) -> None:
             logger.exception("group votes maintenance failed for %s", vote["id"])
 
 
+async def start_audio_vote(bot: Bot, chat_id: int, audio_message_id: int, caption: str) -> int | None:
+    """Создаёт групповое голосование для песни, которую бот только что
+    отправил в чат (аudio сообщение уже существует). Вызывается из deliver_track
+    при group_moderate=True."""
+    settings = await db.get_group_settings(chat_id)
+    payload = {"items": [{"kind": "audio", "message_id": audio_message_id, "content": caption}]}
+    vote_id = await db.group_vote_create(
+        chat_id, audio_message_id, "", payload,
+        int(time.time()) + settings["vote_days"] * 86400,
+    )
+    vote = await db.group_vote_get(vote_id)
+    if vote:
+        await _render_vote(bot, vote)
+    return vote_id
+
+
+async def add_vote_text_item(vote_id: int | None, message_id: int, content: str) -> None:
+    """Связывает отдельное сообщение с текстом песни с существующим голосованием."""
+    if not vote_id:
+        return
+    vote = await db.group_vote_get(vote_id)
+    if not vote:
+        return
+    data = _payload(vote)
+    items = data.setdefault("items", [])
+    items.append({"kind": "text", "message_id": message_id, "content": content})
+    await db.group_vote_update_payload(vote_id, data)
+
+
 async def _moderate(message: Message, bot: Bot, kind: str, content: str) -> None:
-    """Копируем сообщение пользователя ОТ СЕБЯ с кнопками голосования,
+    """Контент пользователя: копируем ОТ СЕБЯ с кнопками голосования,
     оригинал пользователя удаляем. Бот не может вешать клавиатуру на чужое
     сообщение, поэтому делаем копию — она уже принадлежит боту."""
     chat = message.chat
@@ -187,9 +242,9 @@ async def _moderate(message: Message, bot: Bot, kind: str, content: str) -> None
         await bot.delete_message(chat.id, message.message_id)
     except Exception as exc:
         logger.warning("group delete original failed: %s", exc)
+    payload = {"items": [{"kind": kind, "message_id": copied.message_id, "content": content}]}
     vote_id = await db.group_vote_create(
-        chat.id, copied.message_id, "",
-        json.dumps({"kind": kind, "content": content}, ensure_ascii=False),
+        chat.id, copied.message_id, "", payload,
         int(time.time()) + settings["vote_days"] * 86400,
     )
     vote = await db.group_vote_get(vote_id)
@@ -210,9 +265,8 @@ async def group_media(message: Message, bot: Bot):
 
 
 async def handle_group_text(message: Message, bot: Bot) -> bool:
-    """Вызывается из общего text-handler. В включённом групповом режиме бот
-    не ищет музыку по болтовне: предложение текстом — только ответом
-    на сообщение бота. Возвращает True, если update обработан группой."""
+    """В включённом групповом режиме бот не ищет музыку по болтовне:
+    предложение текстом — только ответом на сообщение бота."""
     chat = message.chat
     if chat.type not in GROUP_CHAT_TYPES:
         return False

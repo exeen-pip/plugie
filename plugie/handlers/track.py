@@ -7,7 +7,7 @@ from plugie import config
 from plugie import db
 from plugie.formatting import esc
 from plugie.i18n import t
-from plugie.keyboards import album_tracks_kb, playlist_pick_kb, song_kb
+from plugie.keyboards import album_tracks_kb, group_vote_kb, playlist_pick_kb, song_kb
 from plugie.models import Track
 from plugie.services import cache as cch
 from plugie.services import deezer, downloader, itunes, lyrics
@@ -94,7 +94,12 @@ async def deliver_track(
     bot, chat_id: int, user_id: int, track: Track,
     status: Message | None = None,
     origin_msg_id: int | None = None,
-) -> None:
+    group_moderate: bool = False,
+) -> dict | None:
+    """Отправляет песню в чат. При group_moderate=True (группа) песня получает
+    кнопки группового голосования ✓/✗, а отдельное сообщение с длинным текстом
+    связывается с тем же голосованием: при удалении удаляются оба сообщения.
+    Возвращает ids отправленных сообщений."""
     # Параллельно: качаем файл + обложку + текст — всё одновременно, не по очереди
     dl_task = asyncio.create_task(downloader.download(track))
     cover_task = (
@@ -148,7 +153,7 @@ async def deliver_track(
         performer=track.artist[:60] or "Plugie",
         caption=caption,
         thumbnail=FSInputFile(cover) if cover else None,
-        reply_markup=song_kb(track.key),
+        reply_markup=group_vote_kb() if group_moderate else song_kb(track.key),
     )
     try:
         file_id = sent.audio.file_id
@@ -161,15 +166,24 @@ async def deliver_track(
     while len(cch.message_track) > 5000:
         cch.message_track.pop(next(iter(cch.message_track)))
 
+    vote_id = None
+    if group_moderate:
+        from plugie.handlers.group import start_audio_vote
+
+        vote_id = await start_audio_vote(bot, chat_id, sent.message_id, caption)
+
     # Текст готов, но не влез в подпись (длинный) — отправляем следом разворачиваемой цитатой
+    lyrics_msg_id = None
     if lyrics_text and not lyrics_in_caption:
         full = lyrics_text if len(lyrics_text) <= 3500 else lyrics_text[:3500] + " …"
+        full = f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n<blockquote expandable>{esc(full)}</blockquote>"
         try:
-            await bot.send_message(
-                chat_id,
-                f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
-                f"<blockquote expandable>{esc(full)}</blockquote>",
-            )
+            lyrics_msg = await bot.send_message(chat_id, full)
+            lyrics_msg_id = lyrics_msg.message_id
+            if vote_id:
+                from plugie.handlers.group import add_vote_text_item
+
+                await add_vote_text_item(vote_id, lyrics_msg_id, full)
         except Exception:
             pass
 
@@ -183,6 +197,22 @@ async def deliver_track(
             if not lt:
                 return
             full = lt if len(lt) <= 3500 else lt[:3500] + " …"
+            if group_moderate:
+                # В группе длинный текст — отдельное сообщение, связанное
+                # с голосованием; подпись аудио с кнопками не трогаем
+                try:
+                    msg = await bot.send_message(
+                        chat_id,
+                        f"<b>✎ {esc(track.title)} — {esc(track.artist)}</b>\n"
+                        f"<blockquote expandable>{esc(full)}</blockquote>",
+                    )
+                    if vote_id:
+                        from plugie.handlers.group import add_vote_text_item
+
+                        await add_vote_text_item(vote_id, msg.message_id, full)
+                except Exception:
+                    pass
+                return
             if len(header) + len(full) + 60 <= 1024:
                 cut = lt if len(lt) <= 900 else lt[:900] + " …"
                 try:
@@ -213,6 +243,7 @@ async def deliver_track(
         except Exception:
             pass
     await db.add_history(user_id, track.key, track.to_dict())
+    return {"audio_id": sent.message_id, "lyrics_id": lyrics_msg_id, "vote_id": vote_id}
 
 
 async def send_song_with_lyrics(

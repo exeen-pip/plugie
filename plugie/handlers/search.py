@@ -163,10 +163,21 @@ async def mention_search(message: Message, bot: Bot, query: str) -> None:
         await message.answer(t(lang, "not_found"))
         return
     track = tracks[0]
+    is_group = message.chat.type in ("group", "supergroup")
+    if is_group:
+        # Сообщение пользователя с запросом в группе удаляем —
+        # в чате остаются только песня и её текст с голосованием
+        try:
+            await bot.delete_message(message.chat.id, message.message_id)
+        except Exception:
+            pass
     status = await message.answer(t(lang, "preparing", label=f"<b>{esc(track.label)}</b>"))
     from plugie.handlers.track import deliver_track
 
-    asyncio.create_task(deliver_track(bot, message.chat.id, message.from_user.id, track, status))
+    await deliver_track(
+        bot, message.chat.id, message.from_user.id, track, status,
+        group_moderate=is_group,
+    )
 
 
 @router.message(F.text & ~F.text.startswith("/"))
