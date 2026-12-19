@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 from aiogram import Bot, F, Router
 from aiogram.types import (
@@ -22,6 +23,7 @@ from plugie.services.cache import cached_audio
 from plugie.services.http import OfflineError
 
 router = Router(name="inline")
+logger = logging.getLogger("plugie.inline")
 
 # Прогрев: задачи фоновой загрузки треков, начатые ещё до тапа пользователя
 _warming: dict[str, asyncio.Task] = {}
@@ -171,6 +173,7 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
     key = chosen.result_id.split(":", 1)[1]
     track = cch.get_track(key)
     if not track:
+        logger.warning("inline_chosen: трек %s не найден в кэше", key)
         return
     await db.add_history(chosen.from_user.id, key, track.to_dict())
 
@@ -182,16 +185,29 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
     imid = chosen.inline_message_id
     if not imid:
         return
+    await deliver_inline_track(bot, track, imid)
 
+
+async def _edit_inline_text(bot: Bot, imid: str, text: str) -> None:
+    try:
+        await bot.edit_message_text(text, inline_message_id=imid, parse_mode="HTML")
+    except Exception as exc:
+        logger.warning("inline edit_message_text failed: %s", exc)
+
+
+async def deliver_inline_track(bot: Bot, track: Track, imid: str) -> None:
+    """Превращает инлайн-карточку в песню прямо в сообщении чата.
+
+    Инлайн-сообщение не привязано к чату (нет chat_id), поэтому единственный
+    способ вставить аудио — editMessageMedia по inline_message_id. Используется
+    и при выборе результата (chosen_inline_result), и при тапе по кнопке
+    «⬇ Скачать» на самой карточке.
+    """
+    key = track.key
     # Файл мог догрузиться в фоне (прогрев) — тогда превращаем карточку сразу, без «⏳»
     path = cached_audio(key)
     if path is None:
-        try:
-            await bot.edit_message_text(
-                f"⏳ <b>{esc(track.title)}</b> — скачиваю…", inline_message_id=imid, parse_mode="HTML"
-            )
-        except Exception:
-            pass
+        await _edit_inline_text(bot, imid, f"⏳ <b>{esc(track.title)}</b> — скачиваю…")
         warm = _warming.pop(key, None)
         try:
             if warm is not None:
@@ -199,14 +215,10 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
             if path is None:
                 path = await downloader.download(track)
         except Exception as exc:
-            try:
-                await bot.edit_message_text(
-                    f"⚠ Не удалось скачать <b>{esc(track.title)}</b>: {esc(str(exc))}",
-                    inline_message_id=imid,
-                    parse_mode="HTML",
-                )
-            except Exception:
-                pass
+            logger.warning("inline download failed for %s: %s", key, exc)
+            await _edit_inline_text(
+                bot, imid, f"⚠ Не удалось скачать <b>{esc(track.title)}</b>: {esc(str(exc))}"
+            )
             return
     caption = f"<b>{esc(track.title)}</b> — {esc(track.artist)}"
     lyr = None
@@ -218,7 +230,7 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
         cut = lyr if len(lyr) <= 900 else lyr[:900] + " …"
         caption += f"\n<blockquote expandable>{esc(cut)}</blockquote>"
     try:
-        await bot.edit_message_media(
+        sent = await bot.edit_message_media(
             inline_message_id=imid,
             media=InputMediaAudio(
                 media=FSInputFile(path),
@@ -229,15 +241,20 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
             ),
             reply_markup=song_kb(key),
         )
+    except Exception as exc:
+        logger.warning("inline editMessageMedia failed for %s: %s", key, exc)
+        await _edit_inline_text(
+            bot, imid, f"✓ <b>{esc(track.title)}</b> скачана — открой бота, чтобы получить файл."
+        )
+        return
+    # editMessageMedia возвращает сообщение с аудио — запоминаем file_id,
+    # чтобы в следующий раз инлайн сразу выдал готовый файл (CachedAudio).
+    try:
+        file_id = sent.audio.file_id if sent and sent.audio else None
+        if file_id:
+            await db.save_audio_file(key, file_id)
     except Exception:
-        try:
-            await bot.edit_message_text(
-                f"✓ <b>{esc(track.title)}</b> скачана — открой бота, чтобы получить файл.",
-                inline_message_id=imid,
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
+        pass
 
 
 async def _inline_lyrics(track: Track) -> str | None:

@@ -28,10 +28,21 @@ async def track_action(call: CallbackQuery):
         return
     chat_id = call.message.chat.id if call.message else call.from_user.id
 
+    # Инлайн-карточка: у такого сообщения нет chat_id, поэтому песню нельзя
+    # отправить через send_audio — вставляем её в само сообщение чата
+    # через editMessageMedia (см. handlers/inline.deliver_inline_track).
+    if call.inline_message_id and action in ("getall", "open"):
+        from plugie.handlers.inline import deliver_inline_track
+
+        await call.answer()
+        await db.add_history(call.from_user.id, track.key, track.to_dict())
+        asyncio.create_task(deliver_inline_track(call.bot, track, call.inline_message_id))
+        return
+
     if action == "getall":
         await call.answer()
         is_audio_msg = getattr(call.message, "audio", None) is not None
-        origin_id = call.message.message_id if (call.message and not is_audio_msg and not call.inline_message_id) else None
+        origin_id = call.message.message_id if (call.message and not is_audio_msg) else None
         lang = await db.user_lang(call.from_user.id)
         status = await call.bot.send_message(
             chat_id, t(lang, "preparing", label=f"<b>{esc(track.label)}</b>")
@@ -39,7 +50,7 @@ async def track_action(call: CallbackQuery):
         asyncio.create_task(
             deliver_track(
                 call.bot, chat_id, call.from_user.id, track, status,
-                origin_msg_id=origin_id, inline_msg_id=call.inline_message_id,
+                origin_msg_id=origin_id,
             )
         )
     elif action == "open":
@@ -80,7 +91,7 @@ async def get_lyrics_cached(track: Track) -> str | None:
 async def deliver_track(
     bot, chat_id: int, user_id: int, track: Track,
     status: Message | None = None,
-    origin_msg_id: int | None = None, inline_msg_id: str | None = None,
+    origin_msg_id: int | None = None,
 ) -> None:
     # Параллельно: качаем файл + обложку + текст — всё одновременно, не по очереди
     dl_task = asyncio.create_task(downloader.download(track))
@@ -197,15 +208,6 @@ async def deliver_track(
     if origin_msg_id:
         try:
             await bot.delete_message(chat_id, origin_msg_id)
-        except Exception:
-            pass
-    if inline_msg_id:
-        try:
-            lang = await db.user_lang(user_id)
-            await bot.edit_message_text(
-                t(lang, "sent_ok", label=esc(track.label)),
-                inline_message_id=inline_msg_id,
-            )
         except Exception:
             pass
     await db.add_history(user_id, track.key, track.to_dict())
