@@ -4,7 +4,7 @@
 TEXTS = {
     "ru": {
         "welcome": (
-            "◆ <b>Plugie</b> · v{version}\n"
+            "◆ <b>Plugie</b>\n"
             "Напиши название песни — пришлю файл с текстом. "
             "Кинь ссылку — скачаю весь плейлист."
         ),
@@ -68,10 +68,10 @@ TEXTS = {
         "set_lang": "🌐 Язык: {lang}",
         "set_back": "‹ Меню",
         "author_text": (
-            "<b>◆ Plugie v{version}</b>\n\n"
-            "Автор репозитория: <b>exeen-pip</b>\n"
+            "<b>◆ Plugie</b> · фан-проект, собран <b>Vibe</b>\n\n"
             "Код и обновления: github.com/exeen-pip/plugie\n\n"
-            "Бот бесплатный и без рекламы. Источники: iTunes, Deezer, LRCLIB, yt-dlp."
+            "Некоммерческий фан-проект. Права на музыку принадлежат правообладателям.\n"
+            "Источники: iTunes, Deezer, LRCLIB, yt-dlp."
         ),
         "lang_done": "✓ Язык интерфейса: {lang}",
         "how_text": (
@@ -149,7 +149,7 @@ TEXTS = {
     },
     "en": {
         "welcome": (
-            "◆ <b>Plugie</b> · v{version}\n"
+            "◆ <b>Plugie</b>\n"
             "Type a song title — I'll send the file with lyrics. "
             "Drop a link — I'll grab the whole playlist."
         ),
@@ -213,10 +213,10 @@ TEXTS = {
         "set_lang": "🌐 Language: {lang}",
         "set_back": "‹ Menu",
         "author_text": (
-            "<b>◆ Plugie v{version}</b>\n\n"
-            "Repo author: <b>exeen-pip</b>\n"
+            "<b>◆ Plugie</b> · fan project, built with <b>Vibe</b>\n\n"
             "Code & updates: github.com/exeen-pip/plugie\n\n"
-            "Free & ad-free. Sources: iTunes, Deezer, LRCLIB, yt-dlp."
+            "Non-commercial fan project. Music rights belong to their owners.\n"
+            "Sources: iTunes, Deezer, LRCLIB, yt-dlp."
         ),
         "lang_done": "✓ Interface language: {lang}",
         "how_text": (
