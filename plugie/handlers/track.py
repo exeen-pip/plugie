@@ -312,7 +312,8 @@ async def batch_download_tracks(
         return
     if status is None:
         status = await bot.send_message(chat_id, f"⌁ {esc(label)} · {len(tracks)} треков — качаю…")
-    done = failed = 0
+    done = 0
+    failed: list[Track] = []
     for track in tracks:
         dl_task = asyncio.create_task(downloader.download(track))
         lyrics_task = asyncio.create_task(get_lyrics_cached(track))
@@ -322,7 +323,7 @@ async def batch_download_tracks(
         except Exception:
             lyrics_task.cancel()
             cover_task.cancel()
-            failed += 1
+            failed.append(track)
             continue
         cover = None
         try:
@@ -346,15 +347,45 @@ async def batch_download_tracks(
         try:
             await status.edit_text(
                 f"⌁ {esc(label)} · {bar} · {done}/{len(tracks)}"
-                + (f" · ошибок: {failed}" if failed else "")
+                + (f" · ошибок: {len(failed)}" if failed else "")
             )
         except Exception:
             pass
         await asyncio.sleep(1.0)
+
+    # Второй заход по упавшим — с «мягким» запросом (поиск по названию + прямая ссылка)
+    if failed:
+        try:
+            await status.edit_text(f"⏳ Вторая попытка для {len(failed)} треков…")
+        except Exception:
+            pass
+        still_failed: list[Track] = []
+        for track in failed:
+            try:
+                path = await downloader.download_soft(track)
+            except Exception:
+                still_failed.append(track)
+                continue
+            await send_song_with_lyrics(bot, chat_id, track, path, None, None)
+            done += 1
+            await db.add_history(user_id, track.key, track.to_dict())
+            await asyncio.sleep(1.0)
+        failed = still_failed
+
+    # Финал — отдельным сообщением (статус с прогрессом убираем)
+    if status:
+        try:
+            await status.delete()
+        except Exception:
+            pass
+    text = f"✓ {esc(label)}: скачано {done} из {len(tracks)}"
+    if failed:
+        names = ", ".join(esc(tr.label) for tr in failed[:10])
+        if len(failed) > 10:
+            names += f" и ещё {len(failed) - 10}"
+        text += f"\n⚠ Не скачались: {names}"
     try:
-        await status.edit_text(
-            f"✓ {esc(label)}: скачано {done}" + (f", ошибок {failed}" if failed else "")
-        )
+        await bot.send_message(chat_id, text)
     except Exception:
         pass
 
@@ -551,51 +582,7 @@ async def album_action(call: CallbackQuery):
 
 
 async def download_album(call: CallbackQuery, album: Track, tracks: list[Track]) -> None:
-    status = await call.bot.send_message(
-        call.message.chat.id,
-        f"⌁ Скачиваю альбом «{esc(album.title)}» — 0/{len(tracks)}",
+    await batch_download_tracks(
+        call.bot, call.message.chat.id, call.from_user.id, tracks,
+        label=f"Альбом «{album.title}»",
     )
-    done = failed = 0
-    for track in tracks:
-        dl_task = asyncio.create_task(downloader.download(track))
-        lyrics_task = asyncio.create_task(get_lyrics_cached(track))
-        try:
-            path = await dl_task
-        except Exception:
-            lyrics_task.cancel()
-            failed += 1
-            continue
-        cover = None
-        if track.artwork:
-            try:
-                cover = await fetch_cover(http_session(), track.thumbnail_small())
-            except Exception:
-                pass
-        lyrics_text = None
-        try:
-            lyrics_text = await asyncio.wait_for(asyncio.shield(lyrics_task), timeout=5)
-        except Exception:
-            lyrics_text = None
-        await send_song_with_lyrics(call.bot, call.message.chat.id, track, path, cover, lyrics_text)
-        if not lyrics_text and lyrics_task and not lyrics_task.done():
-            _schedule_late_lyrics(call.bot, call.message.chat.id, track, lyrics_task)
-        else:
-            lyrics_task.cancel()
-        done += 1
-        await db.add_history(call.from_user.id, track.key, track.to_dict())
-        if done % 3 == 0 or done == len(tracks):
-            try:
-                await status.edit_text(
-                    f"⌁ Альбом «{esc(album.title)}» — {done}/{len(tracks)}"
-                    + (f" · ошибок: {failed}" if failed else "")
-                )
-            except Exception:
-                pass
-        await asyncio.sleep(1.5)
-    try:
-        await status.edit_text(
-            f"✓ Альбом «{esc(album.title)}»: скачано {done}"
-            + (f", не удалось {failed}" if failed else "")
-        )
-    except Exception:
-        pass

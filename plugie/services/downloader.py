@@ -127,6 +127,38 @@ async def download(track) -> Path:
     raise RuntimeError("Не удалось скачать трек: " + last_err)
 
 
+async def download_soft(track) -> Path:
+    """Второй заход для упавшего трека: «мягкий» запрос — ищем видео только
+    по названию и качаем по прямой ссылке. Файл сохраняется под ключом
+    исходного трека, чтобы кэш и история продолжали работать."""
+    from plugie.services.cache import cached_audio
+
+    existing = cached_audio(track.key)
+    if existing:
+        return existing
+    if track.title:
+        try:
+            found = await search_youtube(track.title, n=3)
+        except Exception:
+            found = []
+        for cand in found:
+            if not cand.source_id:
+                continue
+            try:
+                path = await download(cand)
+            except Exception:
+                continue
+            target = config.AUDIO_DIR / f"{track.key}{path.suffix}"
+            if path != target:
+                try:
+                    shutil.move(str(path), str(target))
+                    path = target
+                except OSError:
+                    pass
+            return path
+    return await download(track)
+
+
 async def download_url(url: str, name_hint: str = "link") -> Path:
     out_base = config.AUDIO_DIR / name_hint
     cmd = _ytdlp_cmd() + [
