@@ -3,7 +3,7 @@ import logging
 from aiogram import Router
 from aiogram.types import ErrorEvent
 
-from plugie.handlers import inline, library, misc, search, start, track
+from plugie.handlers import group, inline, library, misc, search, start, track
 
 logger = logging.getLogger("plugie")
 
@@ -31,6 +31,7 @@ def build_routers() -> Router:
     root.include_router(track.router)
     root.include_router(library.router)
     root.include_router(misc.router)
+    root.include_router(group.router)
     root.include_router(search.router)
     root.include_router(inline.router)
     return root

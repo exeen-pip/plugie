@@ -146,6 +146,42 @@ TEXTS = {
         "charts_title": "<b>▲ Чарты по жанрам</b>\n\nТоп популярных треков прямо сейчас.",
         "no_network": "⌁ Сеть недоступна — эта функция требует интернета.",
         "empty_charts": "∅ Чарты пусты, попробуй позже.",
+        "grp_admin_only": "⛔ Эту команду могут использовать только админы группы.",
+        "grp_status": (
+            "⚙ <b>Групповой плейлист</b>\n"
+            "Режим: {state}\n"
+            "Кворум: {quorum}\n"
+            "Срок голосования: {days} дн.\n"
+            "Предложения: {mode}\n"
+            "Участников для кворума: {members}\n"
+            "Треков в плейлисте: {tracks}"
+        ),
+        "grp_state_on": "включён",
+        "grp_state_off": "выключен",
+        "grp_enabled": "✅ Групповой режим включён. Пиши название песни в чате — начнётся голосование.",
+        "grp_disabled": "✅ Групповой режим выключен.",
+        "grp_quorum_set": "✓ Кворум: {mode}",
+        "grp_days_set": "✓ Срок голосования: {n} дн.",
+        "grp_members_set": "✓ Участников для кворума: {n} (0 — определять автоматически)",
+        "grp_mode_set": "✓ Предложения: {mode}",
+        "grp_bad_args": "⌁ Не понял аргументы. Например: /musicgroup on · quorum democracy · days 7 · members 12 · list",
+        "grp_playlist_empty": "∅ Групповой плейлист пока пуст.",
+        "grp_playlist_list": "▤ <b>Групповой плейлист</b> ({n}):\n{items}",
+        "grp_pick": "🎵 Вариантов: {n}. Выбери номер — песня уйдёт на групповое голосование.",
+        "grp_preparing": "⌁ Готовлю песню к голосованию: <b>{label}</b>",
+        "grp_already": "▤ «{label}» уже есть в групповом плейлисте.",
+        "grp_vote_caption": "⏳ <b>Голосование группы</b>: ✓ {yes} · ✗ {no} · нужно ✓ {need}",
+        "grp_vote_recorded_yes": "✓ Твой голос учтён: ЗА",
+        "grp_vote_recorded_no": "✓ Твой голос учтён: ПРОТИВ",
+        "grp_vote_closed": "⌁ Голосование уже завершено.",
+        "grp_vote_accepted": "✓ Добавлено в групповой плейлист",
+        "grp_vote_already": "✓ Уже был в групповом плейлисте",
+        "grp_curator_notice": "👑 В этом чате песни предлагает только админ.",
+        "grp_mode_friendly": "🤝 дружеский",
+        "grp_mode_cleaner": "🧹 уборщик",
+        "grp_mode_curator": "👑 кураторский",
+        "grp_quorum_absolute": "⚜️ абсолютный",
+        "grp_quorum_democracy": "🗳 демократия",
     },
     "en": {
         "welcome": (
@@ -291,6 +327,42 @@ TEXTS = {
         "charts_title": "<b>▲ Charts by genre</b>\n\nTop popular tracks right now.",
         "no_network": "⌁ Network unavailable — this feature needs internet.",
         "empty_charts": "∅ Charts are empty, try later.",
+        "grp_admin_only": "⛔ Only group admins can use this command.",
+        "grp_status": (
+            "⚙ <b>Group playlist</b>\n"
+            "Mode: {state}\n"
+            "Quorum: {quorum}\n"
+            "Vote term: {days} days\n"
+            "Suggestions: {mode}\n"
+            "Members counted for quorum: {members}\n"
+            "Tracks in playlist: {tracks}"
+        ),
+        "grp_state_on": "on",
+        "grp_state_off": "off",
+        "grp_enabled": "✅ Group mode enabled. Type a song title in the chat — a group vote starts.",
+        "grp_disabled": "✅ Group mode disabled.",
+        "grp_quorum_set": "✓ Quorum: {mode}",
+        "grp_days_set": "✓ Vote term: {n} days",
+        "grp_members_set": "✓ Members counted for quorum: {n} (0 — detect automatically)",
+        "grp_mode_set": "✓ Suggestions: {mode}",
+        "grp_bad_args": "⌁ Didn't get the arguments. Examples: /musicgroup on · quorum democracy · days 7 · members 12 · list",
+        "grp_playlist_empty": "∅ The group playlist is empty for now.",
+        "grp_playlist_list": "▤ <b>Group playlist</b> ({n}):\n{items}",
+        "grp_pick": "🎵 Found: {n}. Pick a number — the track goes to a group vote.",
+        "grp_preparing": "⌁ Preparing the track for a group vote: <b>{label}</b>",
+        "grp_already": "▤ «{label}» is already in the group playlist.",
+        "grp_vote_caption": "⏳ <b>Group vote</b>: ✓ {yes} · ✗ {no} · needs ✓ {need}",
+        "grp_vote_recorded_yes": "✓ Your vote: YES",
+        "grp_vote_recorded_no": "✓ Your vote: NO",
+        "grp_vote_closed": "⌁ The vote is already over.",
+        "grp_vote_accepted": "✓ Added to the group playlist",
+        "grp_vote_already": "✓ Already was in the group playlist",
+        "grp_curator_notice": "👑 Only admins suggest songs in this chat.",
+        "grp_mode_friendly": "🤝 friendly",
+        "grp_mode_cleaner": "🧹 cleaner",
+        "grp_mode_curator": "👑 curator",
+        "grp_quorum_absolute": "⚜️ absolute",
+        "grp_quorum_democracy": "🗳 democracy",
     },
 }
 

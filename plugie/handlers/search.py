@@ -1,7 +1,7 @@
 import asyncio
 import re
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -127,7 +127,12 @@ async def add_last_to_favorites(message: Message) -> None:
 
 
 @router.message(F.text & ~F.text.startswith("/"))
-async def search_fallback(message: Message):
+async def search_fallback(message: Message, bot: Bot):
+    if message.chat.type in ("group", "supergroup"):
+        from plugie.handlers import group as group_handlers
+
+        if await group_handlers.handle_group_text(message, bot):
+            return
     text = message.text.strip()
     match = URL_RE.search(text)
     if match:

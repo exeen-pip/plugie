@@ -156,6 +156,25 @@ def playlist_open_kb(name: str, keys: list[str], page: int = 0) -> InlineKeyboar
     return kb.as_markup()
 
 
+def group_results_kb(keys: list[str]) -> InlineKeyboardMarkup:
+    """Номера вариантов для группового голосования."""
+    kb = InlineKeyboardBuilder()
+    for i, key in enumerate(keys, start=1):
+        kb.button(text=str(i), callback_data=f"gvpick:{key}")
+    kb.button(text="✕ Отмена", callback_data="gvcancel")
+    kb.adjust(max(1, len(keys)), 1)
+    return kb.as_markup()
+
+
+def group_vote_kb(yes: int = 0, no: int = 0) -> InlineKeyboardMarkup:
+    """Кнопки группового голосования со живым счётом."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text=f"✓ За ({yes})", callback_data="gv:yes")
+    kb.button(text=f"✗ Против ({no})", callback_data="gv:no")
+    kb.adjust(2)
+    return kb.as_markup()
+
+
 def back_to_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="‹ В главное меню", callback_data="menu:main")

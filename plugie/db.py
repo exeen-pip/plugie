@@ -50,6 +50,47 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
     data     TEXT NOT NULL,
     position INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS group_settings (
+    chat_id          INTEGER PRIMARY KEY,
+    enabled          INTEGER DEFAULT 0,
+    quorum_mode      TEXT DEFAULT 'absolute',
+    vote_days        INTEGER DEFAULT 7,
+    music_mode       TEXT DEFAULT 'friendly',
+    expected_members INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS group_members_seen (
+    chat_id  INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    last_seen INTEGER DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS group_playlist_tracks (
+    chat_id  INTEGER NOT NULL,
+    key      TEXT NOT NULL,
+    data     TEXT NOT NULL,
+    added_at INTEGER DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (chat_id, key)
+);
+CREATE TABLE IF NOT EXISTS group_votes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id     INTEGER NOT NULL,
+    message_id  INTEGER NOT NULL,
+    track_key   TEXT NOT NULL,
+    track_data  TEXT NOT NULL,
+    status      TEXT DEFAULT 'open',
+    created_at  INTEGER DEFAULT (strftime('%s','now')),
+    deadline    INTEGER NOT NULL,
+    last_vote_at INTEGER DEFAULT (strftime('%s','now')),
+    finalized_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS group_vote_users (
+    vote_id   INTEGER NOT NULL,
+    user_id   INTEGER NOT NULL,
+    choice    TEXT NOT NULL,
+    updated_at INTEGER DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (vote_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_votes_open ON group_votes(status, deadline);
 """
 
 
@@ -206,5 +247,149 @@ async def user_lang(user_id: int) -> str:
 async def set_user_lang(user_id: int, lang: str) -> None:
     await _db.execute(
         "INSERT OR REPLACE INTO user_settings(user_id, lang) VALUES(?,?)", (user_id, lang)
+    )
+    await _db.commit()
+
+
+# --- Групповые плейлисты ---
+
+GROUP_DEFAULTS = {
+    "enabled": 0,
+    "quorum_mode": "absolute",
+    "vote_days": 7,
+    "music_mode": "friendly",
+    "expected_members": 0,
+}
+
+
+async def get_group_settings(chat_id: int) -> dict:
+    cur = await _db.execute("SELECT * FROM group_settings WHERE chat_id=?", (chat_id,))
+    row = await cur.fetchone()
+    settings = dict(GROUP_DEFAULTS)
+    if row:
+        settings.update({k: row[k] for k in GROUP_DEFAULTS})
+    return settings
+
+
+async def set_group_settings(chat_id: int, **fields) -> None:
+    settings = await get_group_settings(chat_id)
+    settings.update({k: v for k, v in fields.items() if k in GROUP_DEFAULTS})
+    await _db.execute(
+        "INSERT OR REPLACE INTO group_settings"
+        "(chat_id, enabled, quorum_mode, vote_days, music_mode, expected_members)"
+        " VALUES(?,?,?,?,?,?)",
+        (
+            chat_id,
+            settings["enabled"],
+            settings["quorum_mode"],
+            settings["vote_days"],
+            settings["music_mode"],
+            settings["expected_members"],
+        ),
+    )
+    await _db.commit()
+
+
+async def remember_group_member(chat_id: int, user_id: int) -> None:
+    await _db.execute(
+        "INSERT OR REPLACE INTO group_members_seen(chat_id, user_id, last_seen)"
+        " VALUES(?,?,strftime('%s','now'))",
+        (chat_id, user_id),
+    )
+    await _db.commit()
+
+
+async def group_known_members(chat_id: int) -> list[int]:
+    cur = await _db.execute(
+        "SELECT user_id FROM group_members_seen WHERE chat_id=?", (chat_id,)
+    )
+    return [r["user_id"] for r in await cur.fetchall()]
+
+
+async def group_playlist_has(chat_id: int, key: str) -> bool:
+    cur = await _db.execute(
+        "SELECT 1 FROM group_playlist_tracks WHERE chat_id=? AND key=?", (chat_id, key)
+    )
+    return await cur.fetchone() is not None
+
+
+async def group_playlist_add(chat_id: int, key: str, track_dict: dict) -> None:
+    await _db.execute(
+        "INSERT OR IGNORE INTO group_playlist_tracks(chat_id, key, data) VALUES(?,?,?)",
+        (chat_id, key, json.dumps(track_dict, ensure_ascii=False)),
+    )
+    await _db.commit()
+
+
+async def group_playlist_list(chat_id: int) -> list[dict]:
+    cur = await _db.execute(
+        "SELECT data FROM group_playlist_tracks WHERE chat_id=? ORDER BY added_at", (chat_id,)
+    )
+    return [json.loads(r["data"]) for r in await cur.fetchall()]
+
+
+async def group_vote_create(
+    chat_id: int, message_id: int, track_key: str, track_dict: dict, deadline: int
+) -> int:
+    cur = await _db.execute(
+        "INSERT INTO group_votes(chat_id, message_id, track_key, track_data, deadline)"
+        " VALUES(?,?,?,?,?)",
+        (chat_id, message_id, track_key, json.dumps(track_dict, ensure_ascii=False), deadline),
+    )
+    await _db.commit()
+    return cur.lastrowid
+
+
+async def group_vote_get(vote_id: int) -> dict | None:
+    cur = await _db.execute("SELECT * FROM group_votes WHERE id=?", (vote_id,))
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def group_vote_by_message(chat_id: int, message_id: int) -> dict | None:
+    cur = await _db.execute(
+        "SELECT * FROM group_votes WHERE chat_id=? AND message_id=? AND status='open'"
+        " ORDER BY id DESC LIMIT 1",
+        (chat_id, message_id),
+    )
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def group_votes_open() -> list[dict]:
+    cur = await _db.execute("SELECT * FROM group_votes WHERE status='open'")
+    return [dict(r) for r in await cur.fetchall()]
+
+
+async def group_vote_set_choice(vote_id: int, user_id: int, choice: str) -> None:
+    await _db.execute(
+        "INSERT OR REPLACE INTO group_vote_users(vote_id, user_id, choice, updated_at)"
+        " VALUES(?,?,?,strftime('%s','now'))",
+        (vote_id, user_id, choice),
+    )
+    await _db.execute(
+        "UPDATE group_votes SET last_vote_at=strftime('%s','now') WHERE id=?", (vote_id,)
+    )
+    await _db.commit()
+
+
+async def group_vote_counts(vote_id: int) -> tuple[int, int]:
+    cur = await _db.execute(
+        "SELECT choice, COUNT(*) AS n FROM group_vote_users WHERE vote_id=? GROUP BY choice",
+        (vote_id,),
+    )
+    yes = no = 0
+    for row in await cur.fetchall():
+        if row["choice"] == "yes":
+            yes = row["n"]
+        elif row["choice"] == "no":
+            no = row["n"]
+    return yes, no
+
+
+async def group_vote_finalize(vote_id: int, status: str) -> None:
+    await _db.execute(
+        "UPDATE group_votes SET status=?, finalized_at=strftime('%s','now') WHERE id=?",
+        (status, vote_id),
     )
     await _db.commit()

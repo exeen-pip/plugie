@@ -11,6 +11,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from plugie import config, db
 from plugie.handlers import build_routers
+from plugie.handlers.group import group_votes_maintenance
 from plugie.middlewares import ThrottleMiddleware
 from plugie.services import cache as cch
 from plugie.services import http
@@ -66,6 +67,13 @@ async def main() -> None:
         hours=6,
         args=[bot],
         id="cache_maintenance",
+    )
+    scheduler.add_job(
+        group_votes_maintenance,
+        "interval",
+        hours=1,
+        args=[bot],
+        id="group_votes_maintenance",
     )
     scheduler.start()
 
