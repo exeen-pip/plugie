@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     ChosenInlineResult,
     FSInputFile,
@@ -10,6 +11,7 @@ from aiogram.types import (
     InlineQueryResultCachedAudio,
     InputMediaAudio,
     InputTextMessageContent,
+    Message,
 )
 
 from plugie import db
@@ -176,6 +178,7 @@ async def inline_chosen(chosen: ChosenInlineResult, bot: Bot):
         logger.warning("inline_chosen: трек %s не найден в кэше", key)
         return
     await db.add_history(chosen.from_user.id, key, track.to_dict())
+    logger.info("inline_chosen: трек %s, file_id в базе: %s", key, bool(await db.get_audio_file(key)))
 
     # Уже есть файл на серверах Telegram — инлайн сам отправил настоящее аудио.
     if await db.get_audio_file(key):
@@ -241,20 +244,26 @@ async def deliver_inline_track(bot: Bot, track: Track, imid: str) -> None:
             ),
             reply_markup=song_kb(key),
         )
-    except Exception as exc:
-        logger.warning("inline editMessageMedia failed for %s: %s", key, exc)
+    except TelegramAPIError as exc:
+        # Telegram отклонил редактирование — честно пишем пользователю
+        logger.warning("inline editMessageMedia rejected for %s: %s", key, exc)
         await _edit_inline_text(
             bot, imid, f"✓ <b>{esc(track.title)}</b> скачана — открой бота, чтобы получить файл."
         )
         return
-    # editMessageMedia возвращает сообщение с аудио — запоминаем file_id,
-    # чтобы в следующий раз инлайн сразу выдал готовый файл (CachedAudio).
-    try:
-        file_id = sent.audio.file_id if sent and sent.audio else None
-        if file_id:
-            await db.save_audio_file(key, file_id)
     except Exception:
-        pass
+        # Ошибка разбора ответа aiogram: Telegram мог уже применить правку,
+        # поэтому сообщение не трогаем — иначе затёрли бы готовую песню
+        logger.exception("inline editMessageMedia unexpected error for %s", key)
+        return
+    logger.info("inline audio inserted into message for %s", key)
+    # Для инлайн-сообщений Telegram возвращает True, а не Message — file_id
+    # так не получить, зато файл уже закэширован на диске (cached_audio)
+    if isinstance(sent, Message) and sent.audio and sent.audio.file_id:
+        try:
+            await db.save_audio_file(key, sent.audio.file_id)
+        except Exception:
+            pass
 
 
 async def _inline_lyrics(track: Track) -> str | None:

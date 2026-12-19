@@ -215,8 +215,9 @@ async def deliver_track(
 
 async def send_song_with_lyrics(
     bot, chat_id: int, track: Track, path, cover, lyrics_text: str | None,
-) -> None:
-    """Единая отправка песни: подпись + текст (в подписи или следом цитатой) + ♥ ＋."""
+) -> bool:
+    """Единая отправка песни: подпись + текст (в подписи или следом цитатой) + ♥ ＋.
+    Возвращает True, только если файл реально отправлен в чат."""
     header = short_caption(track)
     caption = header
     if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
@@ -237,7 +238,7 @@ async def send_song_with_lyrics(
         try:
             sent = await bot.send_audio(chat_id, FSInputFile(path), title=track.title[:60] or path.stem[:60])
         except Exception:
-            return
+            return False
     try:
         file_id = sent.audio.file_id
         if file_id:
@@ -258,6 +259,7 @@ async def send_song_with_lyrics(
             )
         except Exception:
             pass
+    return True
 
 
 def _schedule_late_lyrics(bot, chat_id: int, track: Track, lyrics_task) -> None:
@@ -335,11 +337,18 @@ async def batch_download_tracks(
             lyrics_text = await asyncio.wait_for(asyncio.shield(lyrics_task), timeout=5)
         except Exception:
             lyrics_text = None
-        await send_song_with_lyrics(bot, chat_id, track, path, cover, lyrics_text)
+        sent_ok = await send_song_with_lyrics(bot, chat_id, track, path, cover, lyrics_text)
         if not lyrics_text and lyrics_task and not lyrics_task.done():
-            _schedule_late_lyrics(bot, chat_id, track, lyrics_task)
+            if sent_ok:
+                _schedule_late_lyrics(bot, chat_id, track, lyrics_task)
+            else:
+                lyrics_task.cancel()
         else:
             lyrics_task.cancel()
+        if not sent_ok:
+            # Файл скачан, но в чат не отправился — считаем как не скачанный
+            failed.append(track)
+            continue
         done += 1
         await db.add_history(user_id, track.key, track.to_dict())
         filled = round(10 * done / len(tracks))
@@ -366,7 +375,10 @@ async def batch_download_tracks(
             except Exception:
                 still_failed.append(track)
                 continue
-            await send_song_with_lyrics(bot, chat_id, track, path, None, None)
+            sent_ok = await send_song_with_lyrics(bot, chat_id, track, path, None, None)
+            if not sent_ok:
+                still_failed.append(track)
+                continue
             done += 1
             await db.add_history(user_id, track.key, track.to_dict())
             await asyncio.sleep(1.0)

@@ -80,7 +80,9 @@ TEXTS = {
             "◇ Кинь <b>ссылку</b> (YouTube, Spotify, VK, TikTok…) — скачаю трек или весь плейлист\n"
             "◇ Пиши <b>фразами</b>: «рандом», «чарты», «избранное», «история», «плейлисты»\n"
             "◇ После скачивания: «<b>в плейлист имя</b>» или «<b>в избранное</b>» — добавит последний трек\n"
-            "◇ В любом чате: <code>@plugie запрос</code> — выбери песню\n\n"
+            "◇ В любом чате: <code>@plugie запрос</code> — выбери песню\n"
+            "◇ В своей группе: <code>/musicgroup on</code> — дальше пиши название песни в чате,\n"
+            "  бот присылет песню с голосованием ✓/✗ для всего чата\n\n"
             "<i>Полный список фраз: /commands</i>"
         ),
         "commands_text": (
@@ -261,7 +263,9 @@ TEXTS = {
             "◇ Drop a <b>link</b> (YouTube, Spotify, VK, TikTok…) — I'll grab the track or whole playlist\n"
             "◇ Talk <b>naturally</b>: \"random\", \"charts\", \"favorites\", \"history\", \"playlists\"\n"
             "◇ After a download: \"<b>to playlist name</b>\" or \"<b>to favorites</b>\" adds the last track\n"
-            "◇ In any chat: <code>@plugie query</code> — pick a song\n\n"
+            "◇ In any chat: <code>@plugie query</code> — pick a song\n"
+            "◇ In your group: <code>/musicgroup on</code> — then type a song title in the chat,\n"
+            "  the bot sends the track with a ✓/✗ vote for the whole chat\n\n"
             "<i>Full phrase list: /commands</i>"
         ),
         "commands_text": (
