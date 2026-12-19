@@ -1,3 +1,4 @@
+import asyncio
 import re
 
 from plugie import config
@@ -88,6 +89,77 @@ def _pick(results: list | None, artist: str) -> str | None:
 async def search_lyrics(q: str, limit: int = 15) -> list[dict]:
     data = await get_json(f"{API}/search", {"q": q})
     return data[:limit] if isinstance(data, list) else []
+
+
+# Пустые припевы и междометия, которые ломают поиск («ла-ла-ла», «yeah yeah»...)
+_FILLER_COMPACT = re.compile(
+    r"(?:la+|ye+[ah]+|oh+|ooh+|ah+|uh+|mm+|na+|hey+|wo+|yo+)+", re.I
+)
+# Служебные метки секций [Припев], [Official Video] и пунктуация не нужны в запросе
+_SECTION_TAG = re.compile(r"\[[^\]]*\]")
+_PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
+
+
+def _norm_line(line: str) -> str:
+    line = _SECTION_TAG.sub(" ", line)
+    line = _PUNCT.sub(" ", line)
+    return _WS.sub(" ", line).strip().lower()
+
+
+def query_variants(text: str) -> list[str]:
+    """Нарезка фрагмента текста на варианты запроса: 2–3 самые «отличительные»
+    строки по отдельности, затем их комбинации. Мусорные строки («ла-ла-ла»,
+    «yeah yeah», служебные метки, повторы) отсеиваются."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for raw in (text or "").splitlines():
+        line = _norm_line(raw)
+        if not line or len(line) < 4 or len(line) > 120:
+            continue
+        if _FILLER_COMPACT.fullmatch(line.replace(" ", "")):
+            continue
+        if line in seen:
+            continue
+        seen.add(line)
+        lines.append(line)
+    # Отличительнее строки с бо́льшим числом слов — обычно это припев или
+    # специфичная фраза, а не короткая общая строка
+    lines.sort(key=lambda s: (-len(s.split()), s))
+    picked = lines[:3]
+    variants = list(picked)
+    if len(picked) > 1:
+        for combo in (" ".join(picked[:2]), " ".join(picked)):
+            if combo not in variants:
+                variants.append(combo)
+    return variants
+
+
+async def search_by_text(fragment: str, limit: int = 15) -> list[dict]:
+    """Поиск песен по фрагменту текста. Каждый вариант запроса пробуется
+    параллельно; треки, найденные сразу несколькими строками фрагмента,
+    поднимаются выше в выдаче."""
+    variants = query_variants(fragment)
+    if not variants:
+        variants = [fragment.strip()] if fragment.strip() else []
+    if not variants:
+        return []
+    responses = await asyncio.gather(
+        *(get_json(f"{API}/search", {"q": v}) for v in variants),
+        return_exceptions=True,
+    )
+    scored: dict[str, list] = {}
+    for data in responses:
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            name = item.get("trackName")
+            if not name:
+                continue
+            key = f"{item.get('artistName') or ''}|{name}".lower()
+            entry = scored.setdefault(key, [0, item])
+            entry[0] += 1
+    ranked = sorted(scored.values(), key=lambda e: -e[0])
+    return [entry[1] for entry in ranked[:limit]]
 
 
 async def fetch_lyrics(artist: str, title: str, db_lookup=None, db_save=None) -> str | None:

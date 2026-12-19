@@ -297,7 +297,7 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
     elif mode == "lyrics":
         from plugie import db
 
-        found = await lyrics.search_lyrics(q)
+        found = await lyrics.search_by_text(q)
         tracks = []
         for item in found:
             item_track = Track(title=item.get("trackName") or "", artist=item.get("artistName") or "", source="lrclib")

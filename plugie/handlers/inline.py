@@ -160,7 +160,7 @@ async def _search(mode: str, term: str) -> list[Track]:
     if mode == "top":
         return _dedupe(await deezer.search(term, order="RANK_DESC"))
     if mode == "lyrics":
-        found = await lyrics.search_lyrics(term)
+        found = await lyrics.search_by_text(term)
         return _dedupe(
             [Track(title=i.get("trackName") or "", artist=i.get("artistName") or "") for i in found]
         )
