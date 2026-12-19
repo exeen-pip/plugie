@@ -64,13 +64,6 @@ CREATE TABLE IF NOT EXISTS group_members_seen (
     last_seen INTEGER DEFAULT (strftime('%s','now')),
     PRIMARY KEY (chat_id, user_id)
 );
-CREATE TABLE IF NOT EXISTS group_playlist_tracks (
-    chat_id  INTEGER NOT NULL,
-    key      TEXT NOT NULL,
-    data     TEXT NOT NULL,
-    added_at INTEGER DEFAULT (strftime('%s','now')),
-    PRIMARY KEY (chat_id, key)
-);
 CREATE TABLE IF NOT EXISTS group_votes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id     INTEGER NOT NULL,
@@ -304,28 +297,6 @@ async def group_known_members(chat_id: int) -> list[int]:
         "SELECT user_id FROM group_members_seen WHERE chat_id=?", (chat_id,)
     )
     return [r["user_id"] for r in await cur.fetchall()]
-
-
-async def group_playlist_has(chat_id: int, key: str) -> bool:
-    cur = await _db.execute(
-        "SELECT 1 FROM group_playlist_tracks WHERE chat_id=? AND key=?", (chat_id, key)
-    )
-    return await cur.fetchone() is not None
-
-
-async def group_playlist_add(chat_id: int, key: str, track_dict: dict) -> None:
-    await _db.execute(
-        "INSERT OR IGNORE INTO group_playlist_tracks(chat_id, key, data) VALUES(?,?,?)",
-        (chat_id, key, json.dumps(track_dict, ensure_ascii=False)),
-    )
-    await _db.commit()
-
-
-async def group_playlist_list(chat_id: int) -> list[dict]:
-    cur = await _db.execute(
-        "SELECT data FROM group_playlist_tracks WHERE chat_id=? ORDER BY added_at", (chat_id,)
-    )
-    return [json.loads(r["data"]) for r in await cur.fetchall()]
 
 
 async def group_vote_create(

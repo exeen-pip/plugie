@@ -36,7 +36,9 @@ async def track_action(call: CallbackQuery):
 
         await call.answer()
         await db.add_history(call.from_user.id, track.key, track.to_dict())
-        asyncio.create_task(deliver_inline_track(call.bot, track, call.inline_message_id))
+        asyncio.create_task(
+            deliver_inline_track(call.bot, track, call.inline_message_id, call.from_user.id)
+        )
         return
 
     if action == "getall":

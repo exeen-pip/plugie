@@ -50,7 +50,7 @@ TEXTS = {
         "prompt_link": "Пришли ссылку на трек или плейлист.",
         "preparing": "⌁ Готовлю: {label}",
         "sent_ok": "✓ Отправлено: <b>{label}</b>",
-        "inline_note": "⬇ Кнопка «Скачать» — полный файл с текстом.",
+        "inline_note": "⬇ Кнопка «Скачать» — пришлю песню в личные сообщения бота.",
         "not_found": "∅ Ничего не нашлось.\nПопробуй изменить запрос или способ поиска.",
         "offline_text": (
             "⌁ <b>Нет доступа к сети.</b>\n\n"
@@ -81,8 +81,8 @@ TEXTS = {
             "◇ Пиши <b>фразами</b>: «рандом», «чарты», «избранное», «история», «плейлисты»\n"
             "◇ После скачивания: «<b>в плейлист имя</b>» или «<b>в избранное</b>» — добавит последний трек\n"
             "◇ В любом чате: <code>@plugie запрос</code> — выбери песню\n"
-            "◇ В своей группе: <code>/musicgroup on</code> — дальше пиши название песни в чате,\n"
-            "  бот присылет песню с голосованием ✓/✗ для всего чата\n\n"
+            "◇ В своей группе: <code>/musicgroup on</code> — кидай аудио, а текст предлагай ответом\n"
+            "  на сообщение бота: включу голосование ✓/✗, по итогу оставлю или удалю сообщение\n\n"
             "<i>Полный список фраз: /commands</i>"
         ),
         "commands_text": (
@@ -150,13 +150,11 @@ TEXTS = {
         "empty_charts": "∅ Чарты пусты, попробуй позже.",
         "grp_admin_only": "⛔ Эту команду могут использовать только админы группы.",
         "grp_status": (
-            "⚙ <b>Групповой плейлист</b>\n"
+            "⚙ <b>Групповой режим</b>\n"
             "Режим: {state}\n"
             "Кворум: {quorum}\n"
             "Срок голосования: {days} дн.\n"
-            "Предложения: {mode}\n"
-            "Участников для кворума: {members}\n"
-            "Треков в плейлисте: {tracks}"
+            "Участников для кворума: {members}"
         ),
         "grp_state_on": "включён",
         "grp_state_off": "выключен",
@@ -176,7 +174,7 @@ TEXTS = {
         "grp_vote_recorded_yes": "✓ Твой голос учтён: ЗА",
         "grp_vote_recorded_no": "✓ Твой голос учтён: ПРОТИВ",
         "grp_vote_closed": "⌁ Голосование уже завершено.",
-        "grp_vote_accepted": "✓ Добавлено в групповой плейлист",
+        "grp_vote_accepted": "✓ Оставлено в чате",
         "grp_vote_already": "✓ Уже был в групповом плейлисте",
         "grp_curator_notice": "👑 В этом чате песни предлагает только админ.",
         "grp_mode_friendly": "🤝 дружеский",
@@ -233,7 +231,7 @@ TEXTS = {
         "prompt_link": "Send a link to a track or playlist.",
         "preparing": "⌁ Preparing: {label}",
         "sent_ok": "✓ Sent: <b>{label}</b>",
-        "inline_note": "⬇ The «Download» button sends the full file with lyrics.",
+        "inline_note": "⬇ The «Download» button sends the track to your bot private chat.",
         "not_found": "∅ Nothing found.\nTry a different query or search mode.",
         "offline_text": (
             "⌁ <b>No network access.</b>\n\n"
@@ -264,8 +262,8 @@ TEXTS = {
             "◇ Talk <b>naturally</b>: \"random\", \"charts\", \"favorites\", \"history\", \"playlists\"\n"
             "◇ After a download: \"<b>to playlist name</b>\" or \"<b>to favorites</b>\" adds the last track\n"
             "◇ In any chat: <code>@plugie query</code> — pick a song\n"
-            "◇ In your group: <code>/musicgroup on</code> — then type a song title in the chat,\n"
-            "  the bot sends the track with a ✓/✗ vote for the whole chat\n\n"
+            "◇ In your group: <code>/musicgroup on</code> — drop audio, or suggest text as a reply\n"
+            "  to a bot message: I start a ✓/✗ vote and keep or delete the message by the result\n\n"
             "<i>Full phrase list: /commands</i>"
         ),
         "commands_text": (
@@ -333,13 +331,11 @@ TEXTS = {
         "empty_charts": "∅ Charts are empty, try later.",
         "grp_admin_only": "⛔ Only group admins can use this command.",
         "grp_status": (
-            "⚙ <b>Group playlist</b>\n"
+            "⚙ <b>Group mode</b>\n"
             "Mode: {state}\n"
             "Quorum: {quorum}\n"
             "Vote term: {days} days\n"
-            "Suggestions: {mode}\n"
-            "Members counted for quorum: {members}\n"
-            "Tracks in playlist: {tracks}"
+            "Members counted for quorum: {members}"
         ),
         "grp_state_on": "on",
         "grp_state_off": "off",
@@ -359,7 +355,7 @@ TEXTS = {
         "grp_vote_recorded_yes": "✓ Your vote: YES",
         "grp_vote_recorded_no": "✓ Your vote: NO",
         "grp_vote_closed": "⌁ The vote is already over.",
-        "grp_vote_accepted": "✓ Added to the group playlist",
+        "grp_vote_accepted": "✓ Kept in chat",
         "grp_vote_already": "✓ Already was in the group playlist",
         "grp_curator_notice": "👑 Only admins suggest songs in this chat.",
         "grp_mode_friendly": "🤝 friendly",

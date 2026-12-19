@@ -5,23 +5,17 @@ import time
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, FSInputFile, Message
+from aiogram.types import CallbackQuery, Message
 
 from plugie import db
-from plugie.formatting import esc
 from plugie.i18n import t
-from plugie.keyboards import group_results_kb, group_vote_kb
-from plugie.models import Track
-from plugie.services import cache as cch
-from plugie.services import deezer, downloader, itunes
-from plugie.handlers.track import short_caption
+from plugie.keyboards import group_vote_kb
 
 router = Router(name="group")
 logger = logging.getLogger("plugie.group")
 
 # Итог голосования фиксируем не мгновенно, а после тишины — люди успевают передумать
 VOTE_GRACE_SEC = 10
-RESULTS_LIMIT = 8
 GROUP_CHAT_TYPES = ("group", "supergroup")
 
 _finalize_tasks: dict[int, asyncio.Task] = {}
@@ -59,50 +53,64 @@ def _quorum_met(quorum_mode: str, yes: int, no: int, total: int) -> bool:
     return no == 0 and yes >= total
 
 
+def _payload(vote: dict) -> dict:
+    try:
+        return json.loads(vote["track_data"] or "{}")
+    except Exception:
+        return {}
+
+
 async def _render_vote(bot: Bot, vote: dict) -> None:
-    """Обновляем подпись и кнопки с живым счётом."""
-    track = Track.from_dict(json.loads(vote["track_data"]))
+    """Обновляем подпись и кнопки с живым счётом, исходный текст сохраняем."""
     settings = await db.get_group_settings(vote["chat_id"])
     yes, no = await db.group_vote_counts(vote["id"])
     total = await _total_members(vote["chat_id"])
     need = _needed_yes(settings["quorum_mode"], total)
     lang = await db.user_lang(vote["chat_id"])
-    caption = short_caption(track) + "\n" + t(
-        lang, "grp_vote_caption", yes=yes, no=no, need=need
-    )
+    status = t(lang, "grp_vote_caption", yes=yes, no=no, need=need)
+    original = _payload(vote).get("content", "") or ""
+    text = (original + "\n" + status) if original else status
+    if len(text) > 1024:
+        text = text[:1020] + " …"
     try:
-        await bot.edit_message_caption(
-            vote["chat_id"],
-            vote["message_id"],
-            caption=caption,
-            reply_markup=group_vote_kb(yes, no),
-        )
+        if _payload(vote).get("kind") == "text":
+            await bot.edit_message_text(
+                text=text, chat_id=vote["chat_id"], message_id=vote["message_id"],
+                reply_markup=group_vote_kb(yes, no),
+            )
+        else:
+            await bot.edit_message_caption(
+                chat_id=vote["chat_id"], message_id=vote["message_id"],
+                caption=text, reply_markup=group_vote_kb(yes, no),
+            )
     except Exception as exc:
         logger.warning("group vote render failed for %s: %s", vote["id"], exc)
 
 
 async def _accept_vote(bot: Bot, vote: dict) -> None:
-    chat_id = vote["chat_id"]
-    track = Track.from_dict(json.loads(vote["track_data"]))
-    lang = await db.user_lang(chat_id)
-    if await db.group_playlist_has(chat_id, track.key):
-        note = t(lang, "grp_vote_already")
-    else:
-        await db.group_playlist_add(chat_id, track.key, track.to_dict())
-        note = t(lang, "grp_vote_accepted")
+    """Кворум сошёлся — сообщение остаётся в чате без кнопок."""
+    lang = await db.user_lang(vote["chat_id"])
+    note = t(lang, "grp_vote_accepted")
+    original = _payload(vote).get("content", "") or ""
+    text = (original + "\n" + note) if original else note
     await db.group_vote_finalize(vote["id"], "accepted")
     try:
-        await bot.edit_message_caption(
-            chat_id,
-            vote["message_id"],
-            caption=short_caption(track) + "\n" + note,
-            reply_markup=None,
-        )
+        if _payload(vote).get("kind") == "text":
+            await bot.edit_message_text(
+                text=text, chat_id=vote["chat_id"], message_id=vote["message_id"],
+                reply_markup=None,
+            )
+        else:
+            await bot.edit_message_caption(
+                chat_id=vote["chat_id"], message_id=vote["message_id"],
+                caption=text, reply_markup=None,
+            )
     except Exception as exc:
         logger.warning("group vote accept render failed for %s: %s", vote["id"], exc)
 
 
 async def _reject_vote(bot: Bot, vote: dict) -> None:
+    """Кворума нет — удаляем сообщение из чата."""
     await db.group_vote_finalize(vote["id"], "rejected")
     try:
         await bot.delete_message(vote["chat_id"], vote["message_id"])
@@ -111,7 +119,7 @@ async def _reject_vote(bot: Bot, vote: dict) -> None:
 
 
 def _schedule_finalize(bot: Bot, vote: dict) -> None:
-    """Через 10 секунд тишины проверяем кворум: сошёлся — песню принимаем."""
+    """Через 10 секунд тишины проверяем кворум: сошёлся — сообщение остаётся."""
     old = _finalize_tasks.pop(vote["id"], None)
     if old:
         old.cancel()
@@ -141,8 +149,8 @@ def _schedule_finalize(bot: Bot, vote: dict) -> None:
 
 
 async def group_votes_maintenance(bot: Bot) -> None:
-    """Раз в час: истёкшие голосования (принимаем при кворуме, иначе удаляем
-    сообщение) и страховка после перезапуска бота."""
+    """Раз в час: истёкшие голосования (остаётся при кворуме, иначе удаляется)
+    и страховка после перезапуска бота."""
     now = int(time.time())
     for vote in await db.group_votes_open():
         try:
@@ -161,21 +169,50 @@ async def group_votes_maintenance(bot: Bot) -> None:
             logger.exception("group votes maintenance failed for %s", vote["id"])
 
 
-async def _search_title(q: str) -> list[Track]:
-    it, dz = await asyncio.gather(itunes.search(q), deezer.search(q))
-    seen: set[str] = set()
-    out: list[Track] = []
-    for track in it + dz:
-        if not track.title or track.key in seen:
-            continue
-        seen.add(track.key)
-        out.append(track)
-    return out
+async def _moderate(message: Message, bot: Bot, kind: str, content: str) -> None:
+    """Копируем сообщение пользователя ОТ СЕБЯ с кнопками голосования,
+    оригинал пользователя удаляем. Бот не может вешать клавиатуру на чужое
+    сообщение, поэтому делаем копию — она уже принадлежит боту."""
+    chat = message.chat
+    settings = await db.get_group_settings(chat.id)
+    try:
+        copied = await bot.copy_message(
+            chat.id, chat.id, message.message_id,
+            reply_markup=group_vote_kb(),
+        )
+    except Exception as exc:
+        logger.warning("group copy_message failed: %s", exc)
+        return
+    try:
+        await bot.delete_message(chat.id, message.message_id)
+    except Exception as exc:
+        logger.warning("group delete original failed: %s", exc)
+    vote_id = await db.group_vote_create(
+        chat.id, copied.message_id, "",
+        json.dumps({"kind": kind, "content": content}, ensure_ascii=False),
+        int(time.time()) + settings["vote_days"] * 86400,
+    )
+    vote = await db.group_vote_get(vote_id)
+    if vote:
+        await _render_vote(bot, vote)
+
+
+@router.message(F.chat.type.in_(GROUP_CHAT_TYPES) & (F.audio | F.voice))
+async def group_media(message: Message, bot: Bot):
+    """Кинутое в группу аудио/голосовое — кандидат на голосование."""
+    settings = await db.get_group_settings(message.chat.id)
+    if not settings["enabled"]:
+        return
+    user = message.from_user
+    if user and not user.is_bot:
+        await db.remember_group_member(message.chat.id, user.id)
+    await _moderate(message, bot, "audio", message.caption or "")
 
 
 async def handle_group_text(message: Message, bot: Bot) -> bool:
-    """Вызывается из общего text-handler: True — сообщение обработано групповым
-    режимом, False — групповой режим выключен, пусть работает обычный поиск."""
+    """Вызывается из общего text-handler. В включённом групповом режиме бот
+    не ищет музыку по болтовне: предложение текстом — только ответом
+    на сообщение бота. Возвращает True, если update обработан группой."""
     chat = message.chat
     if chat.type not in GROUP_CHAT_TYPES:
         return False
@@ -183,40 +220,15 @@ async def handle_group_text(message: Message, bot: Bot) -> bool:
     if not settings["enabled"]:
         return False
     user = message.from_user
-    lang = await db.user_lang(user.id) if user else "ru"
     if user and not user.is_bot:
         await db.remember_group_member(chat.id, user.id)
+    reply = message.reply_to_message
+    is_reply_to_bot = bool(reply and reply.from_user and reply.from_user.is_bot)
+    if not is_reply_to_bot:
+        return True
     text = (message.text or "").strip()
-    if not text or len(text) > 300:
-        return True
-    is_admin = bool(user) and await _is_admin(bot, chat.id, user.id)
-    mode = settings["music_mode"]
-    if mode == "curator" and not is_admin:
-        await message.answer(t(lang, "grp_curator_notice"))
-        return True
-    if mode == "cleaner" and not is_admin:
-        # Уборщик: бот-админ молча удаляет чужие запросы
-        try:
-            await bot.delete_message(chat.id, message.message_id)
-        except Exception:
-            pass
-        return True
-    try:
-        tracks = (await _search_title(text))[:RESULTS_LIMIT]
-    except Exception as exc:
-        logger.warning("group search failed: %s", exc)
-        await message.answer(t(lang, "no_network"))
-        return True
-    if not tracks:
-        await message.answer(t(lang, "not_found"))
-        return True
-    keys = [cch.remember_track(tr) for tr in tracks]
-    cch.last_results[chat.id] = ("group", keys, 0, "group")
-    lines = "\n".join(f"{i}. {esc(tr.label)}" for i, tr in enumerate(tracks, start=1))
-    await message.answer(
-        t(lang, "grp_pick", n=len(tracks)) + "\n" + lines,
-        reply_markup=group_results_kb(keys),
-    )
+    if text:
+        await _moderate(message, bot, "text", text)
     return True
 
 
@@ -253,17 +265,7 @@ async def cmd_musicgroup(message: Message, bot: Bot):
         n = max(0, int(parts[1]))
         await db.set_group_settings(chat.id, expected_members=n)
         await message.answer(t(lang, "grp_members_set", n=n))
-    elif action == "list":
-        tracks = await db.group_playlist_list(chat.id)
-        if not tracks:
-            await message.answer(t(lang, "grp_playlist_empty"))
-        else:
-            items = "\n".join(
-                f"{i}. {esc(Track.from_dict(tr).label)}" for i, tr in enumerate(tracks, start=1)
-            )
-            await message.answer(t(lang, "grp_playlist_list", n=len(tracks), items=items))
     elif action == "status":
-        tracks = await db.group_playlist_list(chat.id)
         known = len(await db.group_known_members(chat.id))
         members = settings["expected_members"] or f"авто ({known})"
         await message.answer(
@@ -271,88 +273,10 @@ async def cmd_musicgroup(message: Message, bot: Bot):
               state=t(lang, "grp_state_on" if settings["enabled"] else "grp_state_off"),
               quorum=t(lang, f"grp_quorum_{settings['quorum_mode']}"),
               days=settings["vote_days"],
-              mode=t(lang, f"grp_mode_{settings['music_mode']}"),
-              members=members,
-              tracks=len(tracks))
+              members=members)
         )
     else:
         await message.answer(t(lang, "grp_bad_args"))
-
-
-@router.message(Command("musicmode"))
-async def cmd_musicmode(message: Message, bot: Bot):
-    chat = message.chat
-    if chat.type not in GROUP_CHAT_TYPES:
-        await message.answer("⚠ Команда работает только в группах.")
-        return
-    user = message.from_user
-    lang = await db.user_lang(user.id) if user else "ru"
-    if not user or not await _is_admin(bot, chat.id, user.id):
-        await message.answer(t(lang, "grp_admin_only"))
-        return
-    parts = (message.text or "").split()[1:]
-    aliases = {"🤝": "friendly", "🧹": "cleaner", "👑": "curator"}
-    mode = aliases.get(parts[0], parts[0]) if parts else ""
-    if mode in ("friendly", "cleaner", "curator"):
-        await db.set_group_settings(chat.id, music_mode=mode)
-        await message.answer(t(lang, "grp_mode_set", mode=t(lang, f"grp_mode_{mode}")))
-    elif not parts:
-        settings = await db.get_group_settings(chat.id)
-        await message.answer(t(lang, "grp_mode_set", mode=t(lang, f"grp_mode_{settings['music_mode']}")))
-    else:
-        await message.answer(t(lang, "grp_bad_args"))
-
-
-@router.callback_query(F.data.startswith("gvpick:"))
-async def group_pick(call: CallbackQuery, bot: Bot):
-    key = call.data.split(":", 1)[1]
-    track = cch.get_track(key)
-    if not track or not call.message:
-        await call.answer("⌁ Данные устарели — найди заново", show_alert=True)
-        return
-    chat_id = call.message.chat.id
-    user = call.from_user
-    lang = await db.user_lang(user.id)
-    settings = await db.get_group_settings(chat_id)
-    if not settings["enabled"]:
-        await call.answer(t(lang, "grp_disabled"), show_alert=True)
-        return
-    if await db.group_playlist_has(chat_id, track.key):
-        await call.answer(t(lang, "grp_already", label=track.label), show_alert=True)
-        return
-    await call.answer()
-    status = await bot.send_message(
-        chat_id, t(lang, "grp_preparing", label=f"<b>{esc(track.label)}</b>")
-    )
-    try:
-        path = await downloader.download(track)
-    except Exception as exc:
-        try:
-            await status.edit_text(f"⚠ {esc(str(exc))}")
-        except Exception:
-            pass
-        return
-    try:
-        await status.delete()
-    except Exception:
-        pass
-    sent = await bot.send_audio(
-        chat_id,
-        FSInputFile(path),
-        title=track.title[:60] or "Plugie",
-        performer=track.artist[:60] or "Plugie",
-        caption=short_caption(track),
-    )
-    try:
-        if sent.audio and sent.audio.file_id:
-            await db.save_audio_file(track.key, sent.audio.file_id)
-    except Exception:
-        pass
-    vote = await db.group_vote_create(
-        chat_id, sent.message_id, track.key, track.to_dict(),
-        int(time.time()) + settings["vote_days"] * 86400,
-    )
-    await _render_vote(bot, await db.group_vote_get(vote))
 
 
 @router.callback_query(F.data.startswith("gv:"))
@@ -371,15 +295,6 @@ async def group_vote_call(call: CallbackQuery, bot: Bot):
     await db.remember_group_member(chat_id, user.id)
     await call.answer(t(lang, f"grp_vote_recorded_{choice}"))
     fresh = await db.group_vote_get(vote["id"])
-    await _render_vote(bot, fresh)
-    _schedule_finalize(bot, fresh)
-
-
-@router.callback_query(F.data == "gvcancel")
-async def group_cancel(call: CallbackQuery):
-    await call.answer()
-    if call.message:
-        try:
-            await call.message.delete()
-        except Exception:
-            pass
+    if fresh:
+        await _render_vote(bot, fresh)
+        _schedule_finalize(bot, fresh)

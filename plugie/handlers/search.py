@@ -24,7 +24,6 @@ class SearchStates(StatesGroup):
 
 MODES = {
     "title": ("♪ По названию", "Напиши название песни — покажу список вариантов."),
-    "lyrics": ("✎ По тексту", "Пришли часть текста песни — найду совпадения."),
     "artist": ("🎤 По автору", "Напиши имя исполнителя."),
     "album": ("💿 По альбому", "Напиши название альбома."),
     "genre": ("◈ По жанру", "Напиши жанр: rock, rap, jazz, поп, рок…"),
@@ -299,18 +298,6 @@ async def collect(mode: str, q: str) -> tuple[list[Track], str]:
         key = INSTRUMENT_HINTS.get(q.lower().strip(), q)
         tracks = _dedupe(await itunes.search(key) + await deezer.search(f"{key} instrumental"))
         note = "♪— Эвристический поиск по инструменту: проверь варианты в списке."
-    elif mode == "lyrics":
-        from plugie import db
-
-        found = await lyrics.search_by_text(q)
-        tracks = []
-        for item in found:
-            item_track = Track(title=item.get("trackName") or "", artist=item.get("artistName") or "", source="lrclib")
-            if item_track.title:
-                tracks.append(item_track)
-                if item.get("plainLyrics"):
-                    await db.cache_lyrics(item.get("artistName") or "", item.get("trackName") or "", item["plainLyrics"])
-        note = "lyrics_found_note"
     elif mode == "year":
         years, keyword = _parse_years(q)
         if not years:

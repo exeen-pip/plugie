@@ -20,7 +20,6 @@ def main_menu(lang: str = "ru") -> InlineKeyboardMarkup:
 def search_menu(lang: str = "ru") -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text=t(lang, "btn_m_title"), callback_data="sm:title")
-    kb.button(text=t(lang, "btn_m_lyrics"), callback_data="sm:lyrics")
     kb.button(text=t(lang, "btn_m_artist"), callback_data="sm:artist")
     kb.button(text=t(lang, "btn_m_album"), callback_data="sm:album")
     kb.button(text=t(lang, "btn_m_genre"), callback_data="sm:genre")
@@ -29,7 +28,7 @@ def search_menu(lang: str = "ru") -> InlineKeyboardMarkup:
     kb.button(text=t(lang, "btn_m_instrument"), callback_data="sm:instrument")
     kb.button(text=t(lang, "btn_m_link"), callback_data="sm:link")
     kb.button(text=t(lang, "btn_back"), callback_data="menu:main")
-    kb.adjust(1, 1, 2, 2, 2, 1, 1)
+    kb.adjust(1, 2, 2, 2, 1, 1)
     return kb.as_markup()
 
 
@@ -153,16 +152,6 @@ def playlist_open_kb(name: str, keys: list[str], page: int = 0) -> InlineKeyboar
     kb.button(text="🗑 Удалить плейлист", callback_data=f"pl:del:{name[:32]}")
     kb.button(text="‹ Все плейлисты", callback_data="pl:list:0")
     kb.adjust(1, 2, 1)
-    return kb.as_markup()
-
-
-def group_results_kb(keys: list[str]) -> InlineKeyboardMarkup:
-    """Номера вариантов для группового голосования."""
-    kb = InlineKeyboardBuilder()
-    for i, key in enumerate(keys, start=1):
-        kb.button(text=str(i), callback_data=f"gvpick:{key}")
-    kb.button(text="✕ Отмена", callback_data="gvcancel")
-    kb.adjust(max(1, len(keys)), 1)
     return kb.as_markup()
 
 

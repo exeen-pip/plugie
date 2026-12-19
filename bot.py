@@ -89,8 +89,7 @@ async def main() -> None:
                 BotCommand(command="commands", description="Фразы вместо кнопок"),
                 BotCommand(command="settings", description="Настройки · версия · язык"),
                 BotCommand(command="free", description="Бесплатный хостинг"),
-                BotCommand(command="musicgroup", description="Групповой плейлист · настройки"),
-                BotCommand(command="musicmode", description="Режим предложений в группе"),
+                BotCommand(command="musicgroup", description="Групповой режим · настройки"),
                 BotCommand(command="help", description="Как пользоваться"),
             ]
         )
