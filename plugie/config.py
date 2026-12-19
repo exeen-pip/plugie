@@ -7,7 +7,7 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID: int = int(os.getenv("ADMIN_ID", "0") or 0)
