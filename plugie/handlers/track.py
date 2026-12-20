@@ -141,7 +141,9 @@ async def deliver_track(
 
     caption = header
     lyrics_in_caption = False
-    if lyrics_text and len(header) + len(lyrics_text) + 60 <= 1024:
+    # В групповом режиме текст всегда идёт отдельным связанным с голосованием
+    # сообщением — в подписи аудио только название, чтобы не было «раздвоения»
+    if lyrics_text and not group_moderate and len(header) + len(lyrics_text) + 60 <= 1024:
         cut = lyrics_text if len(lyrics_text) <= 900 else lyrics_text[:900] + " …"
         caption = header + f"\n<blockquote expandable>{esc(cut)}</blockquote>"
         lyrics_in_caption = True
@@ -183,7 +185,14 @@ async def deliver_track(
             if vote_id:
                 from plugie.handlers.group import add_vote_text_item
 
-                await add_vote_text_item(vote_id, lyrics_msg_id, full)
+                linked = await add_vote_text_item(vote_id, lyrics_msg_id, full)
+                if not linked:
+                    current = await db.group_vote_get(vote_id)
+                    if not current or current["status"] == "rejected":
+                        try:
+                            await bot.delete_message(chat_id, lyrics_msg_id)
+                        except Exception:
+                            pass
         except Exception:
             pass
 
@@ -199,7 +208,12 @@ async def deliver_track(
             full = lt if len(lt) <= 3500 else lt[:3500] + " …"
             if group_moderate:
                 # В группе длинный текст — отдельное сообщение, связанное
-                # с голосованием; подпись аудио с кнопками не трогаем
+                # с голосованием; подпись аудио с кнопками не трогаем.
+                # Если голосование уже удалило песню, текст не отправляем.
+                if vote_id:
+                    current = await db.group_vote_get(vote_id)
+                    if not current or current["status"] == "rejected":
+                        return
                 try:
                     msg = await bot.send_message(
                         chat_id,
@@ -209,7 +223,14 @@ async def deliver_track(
                     if vote_id:
                         from plugie.handlers.group import add_vote_text_item
 
-                        await add_vote_text_item(vote_id, msg.message_id, full)
+                        linked = await add_vote_text_item(vote_id, msg.message_id, full)
+                        if not linked:
+                            current = await db.group_vote_get(vote_id)
+                            if not current or current["status"] == "rejected":
+                                try:
+                                    await bot.delete_message(chat_id, msg.message_id)
+                                except Exception:
+                                    pass
                 except Exception:
                     pass
                 return

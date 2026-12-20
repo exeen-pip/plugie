@@ -211,62 +211,43 @@ async def start_audio_vote(bot: Bot, chat_id: int, audio_message_id: int, captio
     return vote_id
 
 
-async def add_vote_text_item(vote_id: int | None, message_id: int, content: str) -> None:
-    """Связывает отдельное сообщение с текстом песни с существующим голосованием."""
+async def add_vote_text_item(vote_id: int | None, message_id: int, content: str) -> bool:
+    """Связывает отдельное сообщение с текстом песни с открытым голосованием.
+    Если голосование уже закрыто, возвращает False — вызывающий код не должен
+    оставлять текст после удаления песни."""
     if not vote_id:
-        return
+        return False
     vote = await db.group_vote_get(vote_id)
-    if not vote:
-        return
+    if not vote or vote["status"] != "open":
+        return False
     data = _payload(vote)
     items = data.setdefault("items", [])
     items.append({"kind": "text", "message_id": message_id, "content": content})
     await db.group_vote_update_payload(vote_id, data)
-
-
-async def _moderate(message: Message, bot: Bot, kind: str, content: str) -> None:
-    """Контент пользователя: копируем ОТ СЕБЯ с кнопками голосования,
-    оригинал пользователя удаляем. Бот не может вешать клавиатуру на чужое
-    сообщение, поэтому делаем копию — она уже принадлежит боту."""
-    chat = message.chat
-    settings = await db.get_group_settings(chat.id)
-    try:
-        copied = await bot.copy_message(
-            chat.id, chat.id, message.message_id,
-            reply_markup=group_vote_kb(),
-        )
-    except Exception as exc:
-        logger.warning("group copy_message failed: %s", exc)
-        return
-    try:
-        await bot.delete_message(chat.id, message.message_id)
-    except Exception as exc:
-        logger.warning("group delete original failed: %s", exc)
-    payload = {"items": [{"kind": kind, "message_id": copied.message_id, "content": content}]}
-    vote_id = await db.group_vote_create(
-        chat.id, copied.message_id, "", payload,
-        int(time.time()) + settings["vote_days"] * 86400,
-    )
-    vote = await db.group_vote_get(vote_id)
-    if vote:
-        await _render_vote(bot, vote)
+    return True
 
 
 @router.message(F.chat.type.in_(GROUP_CHAT_TYPES) & (F.audio | F.voice))
 async def group_media(message: Message, bot: Bot):
-    """Кинутое в группу аудио/голосовое — кандидат на голосование."""
+    """В включённом групповом режиме удаляем аудио/голосовые participants.
+    Бот сам отправляет песню и текст с голосованием только по запросу."""
     settings = await db.get_group_settings(message.chat.id)
     if not settings["enabled"]:
         return
     user = message.from_user
-    if user and not user.is_bot:
+    if user and user.is_bot:
+        return
+    if user:
         await db.remember_group_member(message.chat.id, user.id)
-    await _moderate(message, bot, "audio", message.caption or "")
+    try:
+        await bot.delete_message(message.chat.id, message.message_id)
+    except Exception as exc:
+        logger.warning("group delete participant media failed: %s", exc)
 
 
 async def handle_group_text(message: Message, bot: Bot) -> bool:
-    """В включённом групповом режиме бот не ищет музыку по болтовне:
-    предложение текстом — только ответом на сообщение бота."""
+    """В включённом групповом режиме удаляем любые текстовые сообщения
+    участников. Песню бот ищет и отправляет сам только по @plugie."""
     chat = message.chat
     if chat.type not in GROUP_CHAT_TYPES:
         return False
@@ -274,15 +255,14 @@ async def handle_group_text(message: Message, bot: Bot) -> bool:
     if not settings["enabled"]:
         return False
     user = message.from_user
-    if user and not user.is_bot:
-        await db.remember_group_member(chat.id, user.id)
-    reply = message.reply_to_message
-    is_reply_to_bot = bool(reply and reply.from_user and reply.from_user.is_bot)
-    if not is_reply_to_bot:
+    if user and user.is_bot:
         return True
-    text = (message.text or "").strip()
-    if text:
-        await _moderate(message, bot, "text", text)
+    if user:
+        await db.remember_group_member(chat.id, user.id)
+    try:
+        await bot.delete_message(chat.id, message.message_id)
+    except Exception as exc:
+        logger.warning("group delete participant text failed: %s", exc)
     return True
 
 

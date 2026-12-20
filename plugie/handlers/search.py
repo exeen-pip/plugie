@@ -151,6 +151,14 @@ async def mention_search(message: Message, bot: Bot, query: str) -> None:
     перехватываем само текстовое сообщение с упоминанием — в нём chat_id
     известен, и песня уходит в чат собеседнику, а не в личку."""
     lang = await db.user_lang(message.from_user.id)
+    is_group = message.chat.type in ("group", "supergroup")
+    if is_group:
+        # Удаляем запрос участника до поиска: в чате остаются только
+        # песня и её текст, отправленные ботом с одним голосованием
+        try:
+            await bot.delete_message(message.chat.id, message.message_id)
+        except Exception:
+            pass
     if not query:
         await message.answer(t(lang, "mention_hint"))
         return
@@ -163,14 +171,6 @@ async def mention_search(message: Message, bot: Bot, query: str) -> None:
         await message.answer(t(lang, "not_found"))
         return
     track = tracks[0]
-    is_group = message.chat.type in ("group", "supergroup")
-    if is_group:
-        # Сообщение пользователя с запросом в группе удаляем —
-        # в чате остаются только песня и её текст с голосованием
-        try:
-            await bot.delete_message(message.chat.id, message.message_id)
-        except Exception:
-            pass
     status = await message.answer(t(lang, "preparing", label=f"<b>{esc(track.label)}</b>"))
     from plugie.handlers.track import deliver_track
 

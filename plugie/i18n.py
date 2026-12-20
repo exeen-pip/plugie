@@ -82,8 +82,8 @@ TEXTS = {
             "◇ Пиши <b>фразами</b>: «рандом», «чарты», «избранное», «история», «плейлисты»\n"
             "◇ После скачивания: «<b>в плейлист имя</b>» или «<b>в избранное</b>» — добавит последний трек\n"
             "◇ Напиши в чате <code>@plugie запрос</code> — песня придёт СЮДА, в этот чат\n"
-            "◇ В своей группе: <code>/musicgroup on</code> — кидай аудио, а текст предлагай ответом\n"
-            "  на сообщение бота: включу голосование ✓/✗, по итогу оставлю или удалю сообщение\n\n"
+            "◇ В своей группе: <code>/musicgroup on</code> — бот удаляет сообщения участников.\n"
+            "  Для песни напиши <code>@plugie название</code>: отправлю песню и текст с голосованием ✓/✗\n\n"
             "<i>Полный список фраз: /commands</i>"
         ),
         "commands_text": (
@@ -264,8 +264,8 @@ TEXTS = {
             "◇ Talk <b>naturally</b>: \"random\", \"charts\", \"favorites\", \"history\", \"playlists\"\n"
             "◇ After a download: \"<b>to playlist name</b>\" or \"<b>to favorites</b>\" adds the last track\n"
             "◇ Type <code>@plugie query</code> in a chat — the song arrives HERE, in that chat\n"
-            "◇ In your group: <code>/musicgroup on</code> — drop audio, or suggest text as a reply\n"
-            "  to a bot message: I start a ✓/✗ vote and keep or delete the message by the result\n\n"
+            "◇ In your group: <code>/musicgroup on</code> — the bot deletes participants' messages.\n"
+            "  To request a song, write <code>@plugie title</code>: I send audio + lyrics with a ✓/✗ vote\n\n"
             "<i>Full phrase list: /commands</i>"
         ),
         "commands_text": (
