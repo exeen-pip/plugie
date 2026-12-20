@@ -227,10 +227,40 @@ async def add_vote_text_item(vote_id: int | None, message_id: int, content: str)
     return True
 
 
+async def _moderate(message: Message, bot: Bot, kind: str, content: str) -> None:
+    """Перезаливаем контент участника от лица бота с голосованием.
+
+    Сначала copy_message с кнопками, потом удаление оригинала. Если копия
+    не создана, оригинал не трогаем — песня или текст не должны пропасть.
+    """
+    chat = message.chat
+    settings = await db.get_group_settings(chat.id)
+    try:
+        copied = await bot.copy_message(
+            chat.id, chat.id, message.message_id,
+            reply_markup=group_vote_kb(),
+        )
+    except Exception as exc:
+        logger.warning("group copy_message failed: %s", exc)
+        return
+    try:
+        await bot.delete_message(chat.id, message.message_id)
+    except Exception as exc:
+        logger.warning("group delete original failed: %s", exc)
+    payload = {"items": [{"kind": kind, "message_id": copied.message_id, "content": content}]}
+    vote_id = await db.group_vote_create(
+        chat.id, copied.message_id, "", payload,
+        int(time.time()) + settings["vote_days"] * 86400,
+    )
+    vote = await db.group_vote_get(vote_id)
+    if vote:
+        await _render_vote(bot, vote)
+
+
 @router.message(F.chat.type.in_(GROUP_CHAT_TYPES) & (F.audio | F.voice))
 async def group_media(message: Message, bot: Bot):
-    """В включённом групповом режиме удаляем аудио/голосовые participants.
-    Бот сам отправляет песню и текст с голосованием только по запросу."""
+    """Аудио участника в включённом групповом режиме перезаливаем от лица
+    бота с кнопками голосования и удаляем оригинал."""
     settings = await db.get_group_settings(message.chat.id)
     if not settings["enabled"]:
         return
@@ -239,15 +269,28 @@ async def group_media(message: Message, bot: Bot):
         return
     if user:
         await db.remember_group_member(message.chat.id, user.id)
-    try:
-        await bot.delete_message(message.chat.id, message.message_id)
-    except Exception as exc:
-        logger.warning("group delete participant media failed: %s", exc)
+    await _moderate(message, bot, "audio", message.caption or "")
+
+
+def _is_song_text(message: Message) -> bool:
+    """Отличаем текст песни от обычной болтовни: многострочный/длинный текст
+    или ответ на сообщение бота и аудио."""
+    text = (message.text or "").strip()
+    if not text:
+        return False
+    if "\n" in text or len(text) > 100:
+        return True
+    reply = message.reply_to_message
+    if not reply:
+        return False
+    if getattr(reply, "audio", None) or getattr(reply, "voice", None):
+        return True
+    return bool(reply.from_user and reply.from_user.is_bot)
 
 
 async def handle_group_text(message: Message, bot: Bot) -> bool:
-    """В включённом групповом режиме удаляем любые текстовые сообщения
-    участников. Песню бот ищет и отправляет сам только по @plugie."""
+    """В включённом групповом режиме текст песни перезаливаем от лица бота
+    с голосованием и удаляем оригинал. Обычная болтовня поиском не запускается."""
     chat = message.chat
     if chat.type not in GROUP_CHAT_TYPES:
         return False
@@ -259,10 +302,8 @@ async def handle_group_text(message: Message, bot: Bot) -> bool:
         return True
     if user:
         await db.remember_group_member(chat.id, user.id)
-    try:
-        await bot.delete_message(chat.id, message.message_id)
-    except Exception as exc:
-        logger.warning("group delete participant text failed: %s", exc)
+    if _is_song_text(message):
+        await _moderate(message, bot, "text", (message.text or "").strip())
     return True
 
 
